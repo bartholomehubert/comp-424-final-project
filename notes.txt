@@ -1,0 +1,15 @@
+use time.perf_counter to measure the time elapsed
+
+Maybe for each board state, make the depth of the minimax not the same
+Maybe for each board state, not explore all the movess possible
+
+moves in same row or column or diagonal as the brick are probably worth less. 
+
+corners and also the center tiles are very important. Tiles that are on the sides but not corners are worth a lot less
+
+the strategy is to make the opponent not be able to move his balls, and then make another line 
+
+Also placing your tiles as soon as possible is priviligiated 
+and controlling the corners is the most important thing
+
+having your own small inside a medium could be good surprisingly

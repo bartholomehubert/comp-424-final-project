@@ -41,6 +41,14 @@ def after(board, reserves, player, move):
 
 class Timeout(Exception):
     pass
+
+
+# TODO
+def evaluate(board, root):
+    """
+    The evaluation function
+    """
+    return 0
     
 @register_agent("student_agent")
 class StudentAgent(Agent):
@@ -48,7 +56,7 @@ class StudentAgent(Agent):
         super().__init__()
         self.name = "StudentAgent"
         self.deadline = 0
-        self.max_depth = 3
+        self.max_depth = 4
 
     def alphabeta(self, board: np.ndarray, reserves: np.ndarray, player: int, root: int, depth: int, alpha: float, beta: float):
         """
@@ -56,21 +64,22 @@ class StudentAgent(Agent):
         root: the max player
         """
         other = 3 - root # trick to get the number of the other player
-        w = check_winner(board, player)
+        opponent = 3 - player
+
+        w = check_winner(board, opponent) # the second arg is the player that JUST MOVED
         if w == root:
-            return 1
+            return 1 + depth # heuristic to prioritize fast wins
         if w == other:
-            return -1
+            return -(1 + depth)
 
         if time.perf_counter() > self.deadline:
             raise Timeout
         
         if depth == 0: 
-            return 0
+            return evaluate(board, root)
 
         maximize = (player == root)
 
-        opponent = 3 - player
         has_moved = False
 
         for mv in get_valid_moves_gen(board, reserves, player):
@@ -85,7 +94,7 @@ class StudentAgent(Agent):
             if alpha >= beta:
                 break
 
-        if not has_moved:
+        if not has_moved: # no more moves or reserves empty
             return 0
 
         return alpha if maximize else beta
@@ -106,7 +115,10 @@ class StudentAgent(Agent):
 
             if best is None or v > best_value:
                 best, best_value = mv, v
+
+            # break as soon as a 1-move win is found
             if best_value == 1:
                 break
+
         return best
 

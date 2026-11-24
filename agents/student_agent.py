@@ -116,9 +116,5 @@ class StudentAgent(Agent):
             if best is None or v > best_value:
                 best, best_value = mv, v
 
-            # break as soon as a 1-move win is found
-            if best_value == 1:
-                break
-
         return best
 

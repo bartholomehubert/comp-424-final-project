@@ -3,7 +3,7 @@ from helpers import Move
 
 OBSTACLE_CODE = 63 # only 1's
 
-PIECES_BIT = [[0 , 4, 16],[ 2 , 8 , 32]]
+PIECES_BIT = [[1 , 4, 16],[ 2 , 8 , 32]]
 
 #TODO add them to the operations on moves above for clarity
 NUM_BITS_SIZE = 2
@@ -16,16 +16,36 @@ This class uses a flat list for the board, so for all functions taking a cell in
  
 cell = row * 4 + column
 
+Board representation: 
+each entry in the board is represented by an integer, thought we only care about the first 6 bits. the 6 bits represent the stack of the original numpy board.
+For example, let's say one cell of the original numpy board is represented as [1 , 2 ,0]:
+- player 1 has a small piece in the cell
+- player 2 is covering that small piece with his own medium 
+- nobody has a large piece 
+
+then, the integer representing that cell will have the first 6 bits set as 001001, where each size is represented as 2 bits.
+with the far right 2 bits being the large piece and the far left 2 bits being the small piece, and the middle 2 bits being the medium piece.
+
+For each size, let's say the 2 bits have value x. 
+If x==0, then nobody owns this size. 
+If x ==1 (01), then player 1 owns this size. 
+If x==2 (10), then player2 owns this size. 
+
+So, let's do another example. given a cell 010110, we split the bits: 01 (large) 01(medium) 10(small)
+
+So, we have that the small piece of player 2 is covered by the medium and large piece of player1.
+
+Note that if a cell == 111111, then this cell is occupied by the block 
+
 '''
 
 '''
     format of move: \n
     bits 0-1: size. We only need 2 bits since size is s/m/l
-    bits 2-5: dstCell. 
-    bits 6-10: srcCell. a value of 16 means its a move from the reserves
+    bits 2-5: dstCell. the index of the dst cell in the flat list. it uses 4 bits, so we can represent all 15 cells
+    bits 6-10: srcCell. a value of 16 means its a move from the reserves (placement). it uses 5 bits, so we can represent all 15 cells, plus the value 16
 '''
 class board:
-# we will use LittleEndianStructure
     def __init__(self, board: np.ndarray, player: int) -> None: # run in step() of agent
         self._player = player # player to move
         self._board = [self._convertEntry(entry) for entry in board.reshape(16, 3).tolist()]

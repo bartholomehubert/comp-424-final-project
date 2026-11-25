@@ -10,6 +10,18 @@ NUM_BITS_SIZE = 2
 NUM_BITS_DST = 4
 NUM_BITS_SRC = 6
 
+ROW_WIN_MASK = 2**0 + 2**1 + 2**2 + 2**3
+
+COLUMN_WIN_MASK = 2**0 + 2**4 + 2**8 + 2**12
+
+DIAGONAL_WIN_MASK = 2**0 + 2**5 + 2**10 + 2**15
+DIAGONAL_WIN_MASK2 = 2**3 + 2**6 + 2**9 + 2**12
+
+ROW_WINS = [ROW_WIN_MASK , ROW_WIN_MASK << 4 , ROW_WIN_MASK << 8 , ROW_WIN_MASK << 12]
+COLUMN_WINS = [COLUMN_WIN_MASK , COLUMN_WIN_MASK << 1 , COLUMN_WIN_MASK << 2 , COLUMN_WIN_MASK << 3 ]
+
+
+
 '''
 Note:
 This class uses a flat list for the board, so for all functions taking a cell index parameter, convert from 2D to 1D using 
@@ -46,70 +58,84 @@ Note that if a cell == 111111, then this cell is occupied by the block
     bits 6-10: srcCell. a value of 16 means its a move from the reserves (placement). it uses 5 bits, so we can represent all 15 cells, plus the value 16
 '''
 class board:
-    def __init__(self, board: np.ndarray, player: int) -> None: # run in step() of agent
-        self._player = player # player to move
-        self._board = [self._convertEntry(entry) for entry in board.reshape(16, 3).tolist()]
-        self.blockPosition = self._board.index(OBSTACLE_CODE) # might not need to compute it, only if we expose a method like get bit position
+    def __init__(self, board: np.ndarray, reserves: np.ndarray, player: int) -> None:
+        self._player = player - 1
+        self._board = [convert_entry(entry) for entry in board.reshape(16, 3).tolist()]
+        self.reserves = reserves.reshape(-1).tolist()
+
+        self.blockPosition = self._board.index(OBSTACLE_CODE)
         self.currentHash = self._compute_initial_hash()
-
-        # will probably use the reserves
-    
-    
-    def _compute_initial_hash(self):
-        return 1
-    
-    def _convertEntry(self, entry : np.ndarray) -> int:
-        # entry has type [s,m,l], with player1 and player2
-        # we convert it into integer, with only the 6 first bits mattering: l_2 l_1 m_2 m_1 s_2 s_1, where l_2=1 means that player2 has its large piece there.
-        representation =0
-        for i ,player in enumerate(entry):
-            if player ==0: continue # empty slot
-            
-            if player == 3:
-                return OBSTACLE_CODE
-            player-=1
-    
-            representation |= PIECES_BIT[player][i]
-        return representation
-
-    def make_move(self , move: int): # we dont specify player since the board already knows which turn is it to play
-        '''This assumes that moves are legal'''
-        self._apply_move(move)
-        
-
-    def undo_move(self , move: int):
-        '''This assumes that moves are legal''' 
-        size , dst, src = decode_move(move)
-    
-        
-        if src != 16: # we can undo a switch via a normal _apply_move
-            self._apply_move(encode_move(size , src ,dst))
-        else:
-            # in the future might add a parameter to _apply_move so that it handles placement undo moves
-            bitToRemove = self._board[dst].bit_length()-1
-            self._board[dst] ^= (1<< bitToRemove)
-            # also need to update the hash
-            # in the future if we have have the reserves in the board class we will need to update them
-            self._player = 3-self._player
-            
+        self._compute_initial_top_pieces()
          
-        pass
-    def _apply_move(self , move: int):
-        '''Private method: use make_move instead'''
-        size , dst , src = decode_move(move)
-        if src !=16: # its not a placement, just swicht
-            #size = self._board[src] # if we decide that the size field is not relevant 
-            bitToRemove = self._board[src].bit_length()-1
-            self._board[src] ^= (1 << bitToRemove) 
-            pass
-        
-        self._board[dst] |= PIECES_BIT[self._player][size]
+        # set the row and column mask 0 for the column and row and digaonal of the block, since these cant be won
+        ROW_WINS[self.blockPosition // 4] = 0
+        COLUMN_WINS[self.blockPosition & 4] = 0
+        if self.blockPosition % 5 ==0:
+            DIAGONAL_WIN_MASK = 0
+        if self.blockPosition % 3 ==0 and  self.blockPosition != 0 and self.blockPosition != 15:
+            DIAGONAL_WIN_MASK2 = 0
 
-    
-        # also need to update the hash
-        # in the future if we have have the reserves in the board class we will need to update them
-        self._player = 3-self._player 
-        pass
+
+    def make_move(self, move: int) ->int:
+        '''applies the move and returns if the new board state is a win'''
+        self._apply_move(move)
+        return self._checkWinner(move)
+
+
+    def undo_move(self, move: int):
+        self._apply_move(move, undo=True)
+
+
+    def _apply_move(self, move: int, undo: bool = False):
+        size, dst, src = decode_move(move)
+
+        mover = 1 - self._player if undo else self._player
+        other_player = 1 - mover
+
+        piece = PIECES_BIT[mover][size]
+
+        if src == 16:
+            if undo:
+                self._board[dst] ^= piece
+                self.reserves[mover * 3 + size] += 1
+            else:
+                self._board[dst] |= piece
+                self.reserves[mover * 3 + size] -= 1
+
+        else:
+            from_cell = dst if undo else src
+            to_cell = src if undo else dst
+
+            self._board[from_cell] ^= piece
+            self._board[to_cell] |= piece
+
+            from_mask = 1 << from_cell
+            to_mask = 1 << to_cell
+
+            self.topPieces[0] &= ~from_mask
+            self.topPieces[1] &= ~from_mask
+
+            new_top = self._board[from_cell].bit_length() - 1
+
+            if new_top >= 0:
+                self.topPieces[new_top % 2] |= from_mask
+
+            self.topPieces[mover] |= to_mask
+            self.topPieces[other_player] &= ~to_mask
+
+        if src == 16:
+            dst_mask = 1 << dst
+            self.topPieces[0] &= ~dst_mask
+            self.topPieces[1] &= ~dst_mask
+
+            new_top = self._board[dst].bit_length() - 1
+
+            if new_top >= 0:
+                self.topPieces[new_top % 2] |= dst_mask
+
+        self.updateHash(size, dst, src)
+        self._player = other_player
+            
     def getTopPiece(self , cell : int)-> tuple [int , int]: 
         '''
         returns the size and who owns the top piece: (player , size)'''
@@ -122,8 +148,13 @@ class board:
         if cell ==self.blockPosition: return 3
         most = self._board[cell].bit_length()-1
         if most ==-1: return 0
-        return 1 + most % 2 
-
+        return 1 + most % 2
+    
+    def updateHash(self, size , dst , src):
+        pass
+    
+    def _checkWinner(self, lastMove : int)-> int:
+        return 0
     
 def encode_move(size: int , dst: int , src: int) -> int:
     move =0
@@ -146,6 +177,21 @@ def int_move_to_Move_class(move : int)-> Move:
 def Move_to_int_move(move : Move)-> int:
     return encode_move(move.size , move.dest[0] *4 + move.dest[1], 16 if move.src is None else move.src[0] *4 + move.src[1]  )
 
+def convert_entry(entry: np.ndarray) -> int:
+    representation = 0
+
+    for i, player in enumerate(entry):
+        if player == 0:
+            continue
+
+        if player == 3:
+            return OBSTACLE_CODE
+
+        player -= 1
+        representation |= PIECES_BIT[player][i]
+
+    return representation
+
 
 # testing real quick
 move = Move((2,3) , (1,3 ) , 0)
@@ -153,6 +199,10 @@ move_int = Move_to_int_move(move)
 reverse = int_move_to_Move_class(move_int)
 again = Move_to_int_move(reverse)
 
-print(reverse.__eq__(move))
-print(again ==move_int )
+#print(reverse.__eq__(move))
+#print(again ==move_int )
+
+for rowMask in COLUMN_WINS:
+    print(bin(rowMask))
+
 

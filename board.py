@@ -77,9 +77,9 @@ class board:
 
 
     def make_move(self, move: int) ->int:
-        '''applies the move and returns if the new board state is a win'''
+        '''applies the move and returns who won after making this move : 0= no one, 1 = player1 won, 2 = player2 won'''
         self._apply_move(move)
-        return self._checkWinner(move)
+        return 1+ self._checkWinner(move)
 
 
     def undo_move(self, move: int):
@@ -154,7 +154,22 @@ class board:
         pass
     
     def _checkWinner(self, lastMove : int)-> int:
-        return 0
+        _ , dst ,src = decode_move(lastMove)
+        for player in [0,1]: # iterate over the top pieces
+            playerTopPieces = self.topPieces[player]
+            for cell in [dst , src]:
+                if cell == 16: continue
+                
+                if (COLUMN_WINS[dst % 4] & playerTopPieces) == COLUMN_WINS[cell]:
+                    return player
+                elif (ROW_WINS[dst // 4] & playerTopPieces) == ROW_WINS[cell // 4]:
+                    return player
+            
+            if((DIAGONAL_WIN_MASK & playerTopPieces) ==DIAGONAL_WIN_MASK ):
+                return player
+            elif ((DIAGONAL_WIN_MASK2 & playerTopPieces )==DIAGONAL_WIN_MASK2 ):
+                return player
+        return -1
     
 def encode_move(size: int , dst: int , src: int) -> int:
     move =0

@@ -69,14 +69,16 @@ class board:
          
         # set the row and column mask 0 for the column and row and digaonal of the block, since these cant be won
         ROW_WINS[self.blockPosition // 4] = 0
-        COLUMN_WINS[self.blockPosition & 4] = 0
+        COLUMN_WINS[self.blockPosition % 4] = 0
+        self.DIAGONAL_WIN_MASK = DIAGONAL_WIN_MASK
+        self.DIAGONAL_WIN_MASK2 = DIAGONAL_WIN_MASK2
         if self.blockPosition % 5 ==0:
-            DIAGONAL_WIN_MASK = 0
-        if self.blockPosition % 3 ==0 and  self.blockPosition != 0 and self.blockPosition != 15:
-            DIAGONAL_WIN_MASK2 = 0
+            self.DIAGONAL_WIN_MASK = 0
+        if self.blockPosition in (3,6,9,12):
+            self.DIAGONAL_WIN_MASK2 = 0
 
 
-    def make_move(self, move: int) ->int:
+    def execute_move(self, move: int) ->int:
         '''applies the move and returns who won after making this move : 0= no one, 1 = player1 won, 2 = player2 won'''
         self._apply_move(move)
         return 1+ self._checkWinner(move)
@@ -155,21 +157,37 @@ class board:
     
     def _checkWinner(self, lastMove : int)-> int:
         _ , dst ,src = decode_move(lastMove)
-        for player in [0,1]: # iterate over the top pieces
+        for player in [0,1]: # iterate over the top pieces of each player
             playerTopPieces = self.topPieces[player]
-            for cell in [dst , src]:
+            for cell in [dst , src]: # we must iterate over the dst and src since moving might have uncovered a piece under.
+                # we first start with dst since there is more chance of having made a winning move on the destination tile
                 if cell == 16: continue
                 
-                if (COLUMN_WINS[dst % 4] & playerTopPieces) == COLUMN_WINS[cell]:
+                if (COLUMN_WINS[cell % 4] & playerTopPieces) == COLUMN_WINS[cell]:
                     return player
-                elif (ROW_WINS[dst // 4] & playerTopPieces) == ROW_WINS[cell // 4]:
+                elif (ROW_WINS[cell // 4] & playerTopPieces) == ROW_WINS[cell // 4]:
                     return player
             
-            if((DIAGONAL_WIN_MASK & playerTopPieces) ==DIAGONAL_WIN_MASK ):
+            if((self.DIAGONAL_WIN_MASK & playerTopPieces) ==self.DIAGONAL_WIN_MASK ):
                 return player
-            elif ((DIAGONAL_WIN_MASK2 & playerTopPieces )==DIAGONAL_WIN_MASK2 ):
+            elif ((self.DIAGONAL_WIN_MASK2 & playerTopPieces )==self.DIAGONAL_WIN_MASK2 ):
                 return player
         return -1
+    
+    def check_move_validity(self, move):
+        size , dst , src = decode_move(move)
+        
+        if size <0 or size > 2 or dst < 0 or dst > 15 or src < 0 or src > 16: return False # incorrect values
+        
+        if src == 16 and self.reserves[self._player * 4 + size] == 0: return False # no more pieces of that size in the reserves
+        
+        srcSize = (self._board[src].bit_length() -1) //2
+        dstSize =  (self._board[src].bit_length() -1)  //2
+        
+        return srcSize > dstSize # src being empty is also englobed in this
+            
+        
+        
     
 def encode_move(size: int , dst: int , src: int) -> int:
     move =0
@@ -213,6 +231,8 @@ move = Move((2,3) , (1,3 ) , 0)
 move_int = Move_to_int_move(move)
 reverse = int_move_to_Move_class(move_int)
 again = Move_to_int_move(reverse)
+print(-1 //2)
+print(1 //2)
 
 #print(reverse.__eq__(move))
 #print(again ==move_int )

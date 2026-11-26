@@ -177,14 +177,21 @@ class board:
     def check_move_validity(self, move):
         size , dst , src = decode_move(move)
         
-        if size <0 or size > 2 or dst < 0 or dst > 15 or src < 0 or src > 16: return False # incorrect values
+        if size <0 or size > 2 or dst < 0 or dst > 15 or src < 0 or src > 16 or src == dst: return False # incorrect values
         
-        if src == 16 and self.reserves[self._player * 3 + size] == 0: return False # no more pieces of that size in the reserves
+        if src == self.blockPosition or dst == self.blockPosition: return False # moving onto, or from the block position
         
-        srcSize = (self._board[src].bit_length() -1) //2
-        dstSize =  (self._board[src].bit_length() -1)  //2
+        if src ==16: 
+            if self.reserves[self._player * 3 + size] == 0: return False # no more pieces of that size in the reserves
+        else:
+            trueSize = (self._board[src].bit_length() -1) //2
+            if trueSize != size or trueSize % 2 != self._player: return False # the case where the src is empty is covered, source: trust me bro
+            size = trueSize
+    
+        dstSize =  (self._board[dst].bit_length() -1)  //2
         
-        return srcSize > dstSize # src being empty is also englobed in this
+        # size from the move and the src size must be the same, and also must check if the player owns 
+        return size > dstSize # src being empty is also englobed in this
             
         
         

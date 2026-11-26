@@ -1,5 +1,9 @@
 import numpy as np
 from helpers import Move
+import random
+
+from helpers import new_game
+from constants import NUM_SIZES , BOARD_SIZE , INITIAL_RESERVE
 
 OBSTACLE_CODE = 63 # only 1's
 
@@ -10,6 +14,8 @@ NUM_BITS_SIZE = 2
 NUM_BITS_DST = 4
 NUM_BITS_SRC = 6
 
+
+IMPOSSIBLE_MASK = 1 << 16
 ROW_WIN_MASK = 2**0 + 2**1 + 2**2 + 2**3
 
 COLUMN_WIN_MASK = 2**0 + 2**4 + 2**8 + 2**12
@@ -20,7 +26,8 @@ DIAGONAL_WIN_MASK2 = 2**3 + 2**6 + 2**9 + 2**12
 ROW_WINS = [ROW_WIN_MASK , ROW_WIN_MASK << 4 , ROW_WIN_MASK << 8 , ROW_WIN_MASK << 12]
 COLUMN_WINS = [COLUMN_WIN_MASK , COLUMN_WIN_MASK << 1 , COLUMN_WIN_MASK << 2 , COLUMN_WIN_MASK << 3 ]
 
-
+ZOBRIST_LENGHT = 64
+ZOBRIST_SEED = 1469598103934
 
 '''
 Note:
@@ -59,13 +66,20 @@ Note that if a cell == 111111, then this cell is occupied by the block
 '''
 class board:
     def __init__(self, board: np.ndarray, reserves: np.ndarray, player: int) -> None:
-        self._player = player - 1
+        self._player = player - 1 # convert 1->0 , 2->1 
         self._board = [convert_entry(entry) for entry in board.reshape(16, 3).tolist()]
-        self.reserves = reserves.reshape(-1).tolist()
+        self.reserves = reserves[1:].reshape(-1).tolist()
 
         self.blockPosition = self._board.index(OBSTACLE_CODE)
-        self.currentHash = self._compute_initial_hash()
-        self._compute_initial_top_pieces()
+    
+
+        self.init_Zobrist()
+        
+        self._compute_initial_hash()
+        self._compute_initial_topPieces()
+        
+        
+        
          
         # set the row and column mask 0 for the column and row and digaonal of the block, since these cant be won
         ROW_WINS[self.blockPosition // 4] = 0
@@ -73,11 +87,44 @@ class board:
         self.DIAGONAL_WIN_MASK = DIAGONAL_WIN_MASK
         self.DIAGONAL_WIN_MASK2 = DIAGONAL_WIN_MASK2
         if self.blockPosition % 5 ==0:
-            self.DIAGONAL_WIN_MASK = 0
+            self.DIAGONAL_WIN_MASK = IMPOSSIBLE_MASK
         if self.blockPosition in (3,6,9,12):
-            self.DIAGONAL_WIN_MASK2 = 0
+            self.DIAGONAL_WIN_MASK2 = IMPOSSIBLE_MASK
+    
+    
+    def _compute_initial_topPieces(self):
+        self.topPieces = [0,0]
+        
+        for i , cell in enumerate(self._board):
+            size = cell.bit_length()-1
+            if size == -1: continue
+            
+            self.topPieces[size % 2] |= (1 << i)
+            
+        
+        
+    
+    def init_Zobrist(self):
+        r = random.Random(ZOBRIST_SEED)
+        # TODO: replace the numbers by the len of the board and reserves and number of bits of a cell
+        self.zobristBoardHash = [[r.getrandbits(ZOBRIST_LENGHT) for _ in range(6)] for _ in range(16)] # hash of the board
+        self.zobristPlayerHash = r.getrandbits(ZOBRIST_LENGHT) # hash of which turn it is to play
+        self.zobristReservesHash = [[r.getrandbits(ZOBRIST_LENGHT)  for _ in range(4)]for _ in range(6)] # hash of the reserves.
 
-
+    
+    def _compute_initial_hash(self):
+        self.currentHash = 0
+        if self._player == 1:
+            self.currentHash ^= self.zobristPlayerHash
+        
+        for i, numSize in enumerate(self.reserves):
+            self.currentHash ^= self.zobristReservesHash[i][numSize]
+        for cell_index , cell in enumerate(self._board):
+            if cell_index == self.blockPosition: continue
+            for i in range(cell.bit_length()): #guarranted to be less than 6,
+                if cell & (1 << i) !=0: # check if bit is set.
+                    self.currentHash ^= self.zobristBoardHash[cell_index][i]
+        
     def execute_move(self, move: int) ->int:
         '''applies the move and returns who won after making this move : 0= no one, 1 = player1 won, 2 = player2 won'''
         self._apply_move(move)
@@ -135,8 +182,8 @@ class board:
             if new_top >= 0:
                 self.topPieces[new_top % 2] |= dst_mask
 
-        self.updateHash(size, dst, src)
-        self._player = other_player
+        self.updateHash(size, dst, src , mover,undo)
+        self._player = 1 - self._player
             
     def getTopPiece(self , cell : int)-> tuple [int , int]: 
         '''
@@ -152,8 +199,22 @@ class board:
         if most ==-1: return 0
         return 1 + most % 2
     
-    def updateHash(self, size , dst , src):
-        pass
+    def updateHash(self, size , dst , src , mover,undo = False):
+    
+        self.currentHash ^=self.zobristPlayerHash
+        
+        if src == 16:
+            newNumSize = mover *3 + size
+        
+          
+                        
+            self.currentHash ^= self.zobristReservesHash[newNumSize][self.reserves[newNumSize]]
+            previousQuantityOffset = -1 if undo else 1
+            self.currentHash ^= self.zobristReservesHash[newNumSize][self.reserves[newNumSize] + previousQuantityOffset]
+        else:
+            self.currentHash ^= self.zobristBoardHash[src][size*2 + mover]
+        self.currentHash ^= self.zobristBoardHash[dst][size*2 + mover]
+   
     
     def _checkWinner(self, lastMove : int)-> int:
         _ , dst ,src = decode_move(lastMove)
@@ -163,7 +224,7 @@ class board:
                 # we first start with dst since there is more chance of having made a winning move on the destination tile
                 if cell == 16: continue
                 
-                if (COLUMN_WINS[cell % 4] & playerTopPieces) == COLUMN_WINS[cell]:
+                if (COLUMN_WINS[cell % 4] & playerTopPieces) == COLUMN_WINS[cell % 4]:
                     return player
                 elif (ROW_WINS[cell // 4] & playerTopPieces) == ROW_WINS[cell // 4]:
                     return player
@@ -183,15 +244,17 @@ class board:
         
         if src ==16: 
             if self.reserves[self._player * 3 + size] == 0: return False # no more pieces of that size in the reserves
+            
         else:
-            trueSize = (self._board[src].bit_length() -1) //2
-            if trueSize != size or trueSize % 2 != self._player: return False # the case where the src is empty is covered, source: trust me bro
-            size = trueSize
-    
+            topPiece = (self._board[src].bit_length() -1)
+            trueSize=  topPiece // 2
+            if trueSize!= size or topPiece % 2 != self._player: return False # the case where the src is empty is covered, source: trust me bro
+        
         dstSize =  (self._board[dst].bit_length() -1)  //2
         
         # size from the move and the src size must be the same, and also must check if the player owns 
         return size > dstSize # src being empty is also englobed in this
+
             
         
         
@@ -231,20 +294,45 @@ def convert_entry(entry: np.ndarray) -> int:
         representation |= PIECES_BIT[player][i]
 
     return representation
+def print_move(move):
+    size , dst , src = decode_move(move)
+    print(f'Size: {size}, dst: {dst}, src: {src}')
+
+  
+(np_board, reserves, obstacle, removed_size) = new_game(random.randrange(0,10000)) #(board, reserves, obstacle, removed_size)
+my_board = board(np_board ,reserves ,1 )
+
+initHash = my_board.currentHash
 
 
-# testing real quick
-move = Move((2,3) , (1,3 ) , 0)
-move_int = Move_to_int_move(move)
-reverse = int_move_to_Move_class(move_int)
-again = Move_to_int_move(reverse)
-print(-1 //2)
-print(1 //2)
+print(f'block position: {my_board.blockPosition}\nstarting player: {my_board._player}\nreserves: {my_board.reserves}')
 
-#print(reverse.__eq__(move))
-#print(again ==move_int )
 
-for rowMask in COLUMN_WINS:
-    print(bin(rowMask))
+first = encode_move(1 , 1 ,16)
+second = encode_move( 2 , 4 ,16)
+third = encode_move(1 ,  12 , 1) 
+fourth = encode_move(2 ,  14 , 4) 
+fifth = encode_move(0,  3 , 16) 
+moves = [first, second, third ,fourth,fifth]
+
+
+stack = [my_board.currentHash]
+
+for move in moves:
+    if not my_board.check_move_validity(move):
+        print("there is an illegal move : " + str(moves.index(move)))
+        exit()
+    my_board.execute_move(move)
+    stack.append(my_board.currentHash)
+    
+for move in reversed(moves):
+    print(my_board.currentHash == stack.pop())
+    my_board.undo_move(move)
+print(my_board.currentHash == stack.pop())
+
+
+
+
+
 
 

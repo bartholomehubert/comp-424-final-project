@@ -179,7 +179,7 @@ class board:
         
         if size <0 or size > 2 or dst < 0 or dst > 15 or src < 0 or src > 16: return False # incorrect values
         
-        if src == 16 and self.reserves[self._player * 4 + size] == 0: return False # no more pieces of that size in the reserves
+        if src == 16 and self.reserves[self._player * 3 + size] == 0: return False # no more pieces of that size in the reserves
         
         srcSize = (self._board[src].bit_length() -1) //2
         dstSize =  (self._board[src].bit_length() -1)  //2

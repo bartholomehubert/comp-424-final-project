@@ -82,8 +82,11 @@ class board:
         
          
         # set the row and column mask 0 for the column and row and digaonal of the block, since these cant be won
-        ROW_WINS[self.blockPosition // 4] = 0
-        COLUMN_WINS[self.blockPosition % 4] = 0
+        # per-instance copies, so the blocked lines of one game don't carry over to the next
+        self.ROW_WINS = list(ROW_WINS)
+        self.COLUMN_WINS = list(COLUMN_WINS)
+        self.ROW_WINS[self.blockPosition // 4] = IMPOSSIBLE_MASK
+        self.COLUMN_WINS[self.blockPosition % 4] = IMPOSSIBLE_MASK
         self.DIAGONAL_WIN_MASK = DIAGONAL_WIN_MASK
         self.DIAGONAL_WIN_MASK2 = DIAGONAL_WIN_MASK2
         if self.blockPosition % 5 ==0:
@@ -218,7 +221,9 @@ class board:
     
     def _checkWinner(self, lastMove : int)-> int:
         _ , dst ,src = decode_move(lastMove)
-        for player in [0,1]: # iterate over the top pieces of each player
+        ROW_WINS = self.ROW_WINS
+        COLUMN_WINS = self.COLUMN_WINS
+        for player in [self._player, 1- self._player]: # iterate over the top pieces of each player, starting with the one that is its turn to play
             playerTopPieces = self.topPieces[player]
             for cell in [dst , src]: # we must iterate over the dst and src since moving might have uncovered a piece under.
                 # we first start with dst since there is more chance of having made a winning move on the destination tile
@@ -254,9 +259,9 @@ class board:
         
         # size from the move and the src size must be the same, and also must check if the player owns 
         return size > dstSize # src being empty is also englobed in this
-
-            
-        
+    def get_valid_moves(self):
+        # TODO
+        # will apply soft move ordering: privilegiate moving from reserves, avoiding the block diagonal row and column
         
     
 def encode_move(size: int , dst: int , src: int) -> int:

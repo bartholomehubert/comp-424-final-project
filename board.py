@@ -16,7 +16,9 @@ MOVE_ONTO_ORDERING_PLACEMENT = (OPPONENT , OPEN , ME )  # privilegiate moves fro
 MOVE_ONTO_ORDERING_BOARD_MOVE = (OPPONENT , OPEN , ME )  # privilegiate moves src->dst to go onto the cells occupied
 PRIVILEGIATE_PLACEMENTS = True # privilegiate moves that move from the reserves onto the board
 
-# its not a parameter but we also privilegiate the moves that are part of the most lines that can win, i.e cells in the same row or column or diagonal as block are probably bad
+
+
+# its not a parameter but we also privilegiate the moves that are part of the most lines that can win, i.e cells in the same row or column or diagonal as block are part of 1 or 2 winning lines, while the others are part of 2 or 3 winning lines.
 
 # END OF PARAMETERS FOR MOVE ORDERING
 

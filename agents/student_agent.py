@@ -102,7 +102,7 @@ class StudentAgent(Agent):
 
     def step(self, board, reserves, player, opponent):
         # stop after 95% of the allowed time, we may want to think of a better way to stop
-        self.deadline = time.perf_counter() + STEP_TIME_LIMIT * 0.95
+        self.deadline = time.perf_counter() + STEP_TIME_LIMIT * 0.90
 
         best, best_value = None, float('-inf')
         for mv in get_valid_moves_gen(board, reserves, player):

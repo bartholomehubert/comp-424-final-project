@@ -108,7 +108,6 @@ class Board:
         self.reserves = reserves[1:].reshape(-1).tolist()
         
         self._compute_initial_hash()
-        self._compute_initial_top_pieces()
         self._compute_initial_top_sizes()
         self._compute_initial_top_mask()
         
@@ -163,14 +162,6 @@ class Board:
             self.top_mask[cell.bit_length() - 1] |= 1 << cell_index
     
     
-    def _compute_initial_top_pieces(self):
-        self.top_pieces = [0, 0]
-        
-        for i, cell in enumerate(self._board):
-            size = cell.bit_length() - 1
-            if size == -1 or i == self.block_position: continue
-            
-            self.top_pieces[size % 2] |= (1 << i)
   
     def init_zobrist(self):
         r = random.Random(ZOBRIST_SEED)
@@ -226,7 +217,6 @@ class Board:
         size, dst, src = move
 
         mover = 1 - self._player if undo else self._player
-        other_player = 1 - mover
 
         piece = PIECES_BIT[mover][size]
 
@@ -240,8 +230,6 @@ class Board:
                 self.reserves[mover * 3 + size] -= 1
 
             dst_mask = 1 << dst
-            self.top_pieces[0] &= ~dst_mask
-            self.top_pieces[1] &= ~dst_mask
 
             new_top_from_cell = self._board[dst].bit_length() - 1
             self.top_sizes[dst] = new_top_from_cell // 2 
@@ -251,9 +239,6 @@ class Board:
             if new_top_from_cell != -1:  
                 self.top_mask[new_top_from_cell] |= dst_mask
                 
-
-            if new_top_from_cell >= 0:
-                self.top_pieces[new_top_from_cell % 2] |= dst_mask
 
         else:
             from_cell = dst if undo else src
@@ -268,15 +253,12 @@ class Board:
             from_mask = 1 << from_cell
             to_mask = 1 << to_cell
 
-            self.top_pieces[0] &= ~from_mask
-            self.top_pieces[1] &= ~from_mask
 
             new_top_from_cell = self._board[from_cell].bit_length() - 1
             self.top_sizes[from_cell] = new_top_from_cell // 2 # piece under it, or -1 if the cell is now empty
             self.top_sizes[to_cell] = size
 
             if new_top_from_cell >= 0:
-                self.top_pieces[new_top_from_cell % 2] |= from_mask
                 self.top_mask[new_top_from_cell] |= from_mask # add the new size of the from size
 
             # remove the previous sizes
@@ -286,9 +268,6 @@ class Board:
                 self.top_mask[old_to_top] &= ~to_mask
                 
             self.top_mask[size *2 + mover] |= to_mask
-            
-            self.top_pieces[mover] |= to_mask
-            self.top_pieces[other_player] &= ~to_mask
 
         self.update_hash(size, dst, src , mover,undo)
         self._player = 1 - self._player
@@ -340,8 +319,9 @@ class Board:
         _, dst, src = last_move
         lines = lines_per_cell[dst] + lines_per_cell[src]
         p = self._player
+        tm = self.top_mask
         for player in (p, 1 - p): # start with the player whose turn it is to play, because of rule 26
-            player_top_pieces = self.top_pieces[player]
+            player_top_pieces = tm[player] | tm[player + 2] | tm[player + 4]
             for line in lines:
                 if player_top_pieces & line == line:
                     return player
@@ -375,7 +355,7 @@ class Board:
     
 
     def get_valid_moves(self) -> list[MoveTuple]: 
-        moves = self.get_preventing_moves()
+        moves = self.get_forced_moves()
         if moves:
             return moves
          
@@ -401,7 +381,7 @@ class Board:
 
         # moves that are not placements
         sources = ([], [], [])
-        own = self.top_pieces[me]
+        own = self.top_mask[me] | self.top_mask[me + 2] | self.top_mask[me + 4]
         for src in self.cell_order_reversed:
             if own >> src & 1: # check if own that cell 
                 sources[top[src]].append(src)
@@ -422,14 +402,106 @@ class Board:
         return moves_on_board + placement_moves
     
     
-    def get_preventing_moves(self):
-        # TODO: get moves that will prevent the opponent from winning immediately
-        # will also return the moves in order
-        return []
-   
-    def can_win_now(self):
-        # TODO: returns the move to win now, or None if there is no opportunity to win immediately
-        pass
+    def get_forced_moves(self) -> list[MoveTuple]:
+        me = self._player
+        opp = 1 - me
+        tm = self.top_mask
+        top = self.top_sizes
+        board = self._board
+        reserves = self.reserves
+        lines_per_cell = self.winning_lines_per_cell
+        mine = tm[me] | tm[me + 2] | tm[me + 4] # cells for which the player has the top piece
+        opp_cells = tm[opp] | tm[opp + 2] | tm[opp + 4] # cells for which the opponent has the top piece
+        reserve = self.highest_reserve_size(me)
+        opp_reserve = self.highest_reserve_size(opp)
+
+        sources = ([], [], []) #the pieces you can move on the board, and it each represents a size
+        # (src , bit , under) : bit = the top bit you will move, under = the player that is below the top bit 
+        
+        
+        for size in range(3): # append all the possible moves that are theorethically possible
+            piece = PIECES_BIT[me][size]
+            bits = tm[me + 2 * size]
+            while bits:
+                bit = bits & -bits
+                bits ^= bit
+                src = bit.bit_length() - 1
+                under = (board[src] ^ piece).bit_length() - 1
+                sources[size].append((src, bit, under & 1 if under >= 0 else -1))
+
+        threat_lines = []
+        missing_cells = owned_cells = blocker_cells = 0
+        
+        # start of checking the moves that can make the player win
+        for line in self.active_lines:
+            missing = line & ~mine # missing cells to complete the line
+            if missing and not missing & (missing - 1): # if its missing only 1 cell
+                dst = missing.bit_length() - 1
+                if reserve > top[dst]:
+                    return [(reserve, dst, PLACEMENT_SRC)] # this wins the current player, not the opponent
+                
+                for size in range(top[dst] + 1, 3): 
+                    for src, src_bit, revealed in sources[size]:
+                        if line & src_bit and revealed != me:
+                            continue
+                        if revealed == opp:
+                            after = (opp_cells | src_bit) & ~missing
+                            if any(after & l == l for l in lines_per_cell[src]): #  check rule 26, if removing the top piece will make the enemy win
+                                continue
+                        return [(size, dst, src)] # winning by moving from one place to another
+                continue 
+            # end of checking the moves that can make the player win
+            
+            missing = line & ~opp_cells
+            if not missing or missing & (missing - 1): # checking if the opponent is missing more than one cells for the given line
+                continue
+            dst = missing.bit_length() - 1 
+            opp_best = opp_reserve
+            for size in (LARGE, MEDIUM, SMALL):
+                if size <= opp_best:
+                    break
+                if tm[opp + 2 * size] & ~line: # whether opponent has a piece of this size on the board that they can move on the missing cell
+                    opp_best = size
+                    break
+            if top[dst] >= opp_best:
+                blocker_cells |= missing
+                continue # the opponent cant cover the last cell missing, since it is bigger than everything he has
+            threat_lines.append(line) # after all these checks, it is a threat line
+            missing_cells |= missing # the missing cells that we need to cover
+            owned_cells |= line & opp_cells # the cells that are part of the line that we need to cover to prevent opponent from winning
+
+        if not threat_lines:
+            return []
+
+        allowed = threat_lines[0]
+        for line in threat_lines[1:]:
+            allowed &= line
+        if not allowed:
+            allowed = threat_lines[0]
+        # allowed = the cells that we need to cover. If there is two threat lines, then we need to cover the cell that is part of both lines
+        base = me * 3
+        large, placements, board_moves = [], [], []
+        for cells, on_missing in ((allowed & missing_cells, True), (allowed & owned_cells, False)):
+            # first pass is to cover the missing cell on the lines, second pass is to cover the cells that the opponent already own on the line
+            while cells:
+                bit = cells & -cells
+                cells ^= bit
+                cell = bit.bit_length() - 1
+                floor = max(top[cell], opp_reserve) if on_missing else top[cell] # floor is the size that we need to cover. 
+                for size in range(2, floor, -1):
+                    if reserves[base + size]: # if in the reserves we have enough of the size we need, add a move 
+                        (large if size == 2 else placements).append((size, cell, PLACEMENT_SRC))
+                for size in range(2, floor, -1):
+                    for src, src_bit, revealed in sources[size]:
+                        if src_bit & blocker_cells:
+                            continue
+                        if revealed == opp: # checking: if the player moves one of his pieces, and the piece underneath is a opponent, need to check if the piece under will make the opponent win
+                            after = (opp_cells | src_bit) & ~bit
+                            if any(after & l == l for l in lines_per_cell[src]):
+                                continue
+                        (large if size == 2 else board_moves).append((size, cell, src))
+
+        return large + placements + board_moves
    
 def move_from_move_tuple(move : MoveTuple) -> Move:
     size , dst, src = move
@@ -471,11 +543,15 @@ def evaluate(b: Board, player: int):
     """
     LINE_WEIGHTS = [0, 1, 5, 25, 0]
 
+    tm = b.top_mask
+    p = player - 1
+    mine = tm[p] | tm[p + 2] | tm[p + 4]
+    theirs = tm[1 - p] | tm[3 - p] | tm[5 - p]
     score = 0
     for line in b.active_lines:
 
-        x = b.top_pieces[player - 1] & line
-        y = b.top_pieces[2 - player] & line
+        x = mine & line
+        y = theirs & line
 
         if x:
             if not y:

@@ -8,6 +8,8 @@ import random
 import numpy as np
 import time
 
+
+
 OPEN, ME, OPPONENT = 0, 2, 1 # DO NOT TOUCH
 
 # PARAMETERS FOR MOVE ORDERING 
@@ -38,6 +40,7 @@ SRC_SHIFT = NUM_BITS_SIZE + NUM_BITS_DST
 PLACEMENT_SRC = 16
 
 MoveTuple = tuple[int, int, int]
+
 
 ROW_WIN_MASK = 0b1111
 COLUMN_WIN_MASK = 0b0001_0001_0001_0001
@@ -134,10 +137,10 @@ class Board:
             if self.block_position in MAIN_DIAGONAL:
                 self.has_symmetry = True
                 self.main_diagonal = True
-                self.DIAGONAL_MAP = [((i & 3) << 2) | (i >> 2) for i in range(16)]
+                self.DIAGONAL_MAP = [((i & 3) << 2) | (i >> 2) for i in range(16)] + [PLACEMENT_SRC]
             elif self.block_position in ANTI_DIAGONAL:
                 self.has_symmetry = True
-                self.DIAGONAL_MAP = [15 - ((i & 3) * 4 + (i >> 2)) for i in range(16)]
+                self.DIAGONAL_MAP = [15 - ((i & 3) * 4 + (i >> 2)) for i in range(16)] + [PLACEMENT_SRC]
                 
                 
     
@@ -289,6 +292,7 @@ class Board:
     def update_hash(self, size, dst, src, mover, undo = False):
     
         self.current_hash ^= self.zobrist_player_hash
+        self.symmetric_hash ^= self.zobrist_player_hash
         
         if src == PLACEMENT_SRC:
             new_num_size = mover * 3 + size
@@ -530,7 +534,11 @@ def convert_entry(entry: np.ndarray) -> int:
 def print_move(move: MoveTuple):
     size , dst , src = move
     print(f'Size: {size}, dst: {dst}, src: {src}')
-
+def encode_move(move: MoveTuple)-> int:
+    size , dst , src = move
+    return size | dst << DST_SHIFT | src << SRC_SHIFT
+def decode_move(move: int) -> MoveTuple:
+    return (move & SIZE_MASK , (move >> DST_SHIFT) & DST_MASK , move >> SRC_SHIFT)
 class Timeout(Exception):
     pass
 
@@ -563,22 +571,33 @@ def evaluate(b: Board, player: int):
 
 WIN = 1_000_000
 
+# bound types
+EXACT, LOWER , UPPER = 0,1,2
+
+TranspositionEntry = tuple[int, int , int , int]
+
 @register_agent("student_agent")
 class StudentAgent(Agent):
 
-    def __init__(self, seed=None, max_depth=5):
+    def __init__(self, seed=None, max_depth=6):
         super().__init__()
         self.name = "StudentAgent"
         self.deadline = 0
         self.max_depth = max_depth
         self.calls = 0
         self.board : Board = None
-        self.matchHistory = {} # history of the board states of the game, only when it has been our turn
-        
+        self.match_history = {} # history of the board states of the game, only when it has been our turn
+        self.transposition_table : dict[int , TranspositionEntry] = {}
+        # transposition has values ()
+        self.game_positions = set() # hashes of the positions reached in the real game, 
+        self.path = set() # hashes of the positions on the line currently being searched
+        self.deadlinePassed = 0 # number of times the timeout exception was called
 
     def step(self, board : np.ndarray, reserves: np.ndarray, player: int, opponent: int):
+        print(self.deadlinePassed)
+
         # stop 200ms before the deadline, we may want to think of a better way to stop
-        self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.2
+        self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.15
 
         self.ply = 2 * self.calls + player - 1 # player 1 always moves first
         self.calls += 1
@@ -587,13 +606,23 @@ class StudentAgent(Agent):
             self.board = Board(board)
 
         self.board.step(board, reserves, player)
+        self.game_positions.add(self.board.current_hash)
 
         moves = self.board.get_valid_moves()
-        hist = self.matchHistory.get(self.board.current_hash)
+        # the move we played last time we were in this position is searched first
+        hist = self.match_history.get(self.board.current_hash)
         if hist is not None:
             moves.remove(hist)
             moves.insert(0, hist)
-        
+
+        tt_move = self.tt_move()
+        if tt_move is not None:
+            try:
+                moves.remove(tt_move)
+                moves.insert(0, tt_move)
+            except ValueError:
+                pass
+
         best = moves[0]
         for depth in range(1, self.max_depth + 1):
             self.partial_best = None
@@ -602,19 +631,40 @@ class StudentAgent(Agent):
             except Timeout:
                 if self.partial_best is not None:
                     best = self.partial_best
+                self.deadlinePassed+=1
                 break
             moves.remove(best)
             moves.insert(0, best)
             if abs(value) >= WIN - 1000:
                 break
-        self.matchHistory[self.board.current_hash] = best
+        self.match_history[self.board.current_hash] = best
+
+        # We need to add to game_positions the move we will play 
+        self.board.execute_move(best)
+        self.game_positions.add(self.board.current_hash)
+        self.board.undo_move(best)
+
         return move_from_move_tuple(best)
+
+    def tt_move(self) -> MoveTuple | None:
+        b = self.board
+        entry = self.transposition_table.get(b.current_hash)
+        mirrored = False
+        if entry is None and b.has_symmetry:
+            entry = self.transposition_table.get(b.symmetric_hash)
+            mirrored = True
+        if entry is None or entry[3] == UPPER:
+            return None
+        size, dst, src = decode_move(entry[1])
+        if mirrored:
+            m = b.DIAGONAL_MAP
+            return (size, m[dst], m[src])
+        return (size, dst, src)
 
     def search_root(self, player: int, depth: int, moves: list[MoveTuple]):
         best_value, best_move = -2 * WIN, moves[0]
         alpha = -2 * WIN
-        
-            
+
         for mv in moves:
             value = self.value_after(player, mv, depth, alpha, 2 * WIN, self.ply, 0)
             if value > best_value:
@@ -629,38 +679,95 @@ class StudentAgent(Agent):
 
         w = self.board.execute_move(mv)
         try:
-            if w == player:
-                return WIN - dist
             if w:
-                return -(WIN - dist)
+                return (WIN - dist) if w == player else -(WIN - dist)
             if ply + 1 >= constants.MAX_PLIES:
                 return 0
             return -self.negamax(3 - player, depth - 1, -beta, -alpha, ply + 1, dist + 1)
         finally: 
             # finally runs before the returns in the try
             self.board.undo_move(mv)
+            
+            
 
     def negamax(self, player: int, depth: int, alpha: int, beta: int, ply: int, dist: int):
         """Value of the position for `player`, who is to move."""
 
-        if not self.board: raise RuntimeError("board not yet created")
+        #if not self.board: raise RuntimeError("board not yet created")
+        
+        
+        
 
         if time.perf_counter() > self.deadline:
             raise Timeout
+
+        # repetition: the position was already reached in the game or earlier on this line, so both sides can guarrantee a draw
+        key = self.board.current_hash
+        if key in self.path or key in self.game_positions:
+            return 0
+
+        # transposition table
+        contains = self.transposition_table.get(key)
+        if contains is None and self.board.has_symmetry:
+            contains = self.transposition_table.get(self.board.symmetric_hash)
+            if contains is not None:
+                value, move, entry_depth, bound = contains
+                size, dst, src = decode_move(move)
+                mirror = self.board.DIAGONAL_MAP
+                contains = (value, encode_move((size, mirror[dst], mirror[src])), entry_depth, bound)
+        
+        suggested = None       
+        if contains is not None:
+            value, move, entry_depth, bound = contains
+            if entry_depth >= depth:
+                if bound == EXACT: 
+                    return value
+                if bound == LOWER and value >= beta:
+                    return value 
+                if bound == UPPER and value <= alpha:
+                    return value  
+            suggested = decode_move(contains[1])
+        
         if depth == 0:
             return evaluate(self.board, player)
 
+        
         moves = self.board.get_valid_moves()
         if not moves:
             return -(WIN - dist)
 
-        best = - 2 * WIN
-        for mv in moves:
-            value = self.value_after(player, mv, depth, alpha, beta, ply, dist)
-            if value > best:
-                best = value
-                if value > alpha:
-                    alpha = value
-                    if alpha >= beta:
-                        break
-        return best
+        if suggested is not None:
+            try:
+                moves.remove(suggested)
+                moves.insert(0, suggested)
+            except ValueError:
+                pass
+        self.path.add(key)
+        try:
+            alpha_orig = alpha # for comparing against the boundType
+            best = - 2 * WIN
+            bestMove = moves[0]
+
+            for mv in moves:
+                value = self.value_after(player, mv, depth, alpha, beta, ply, dist)
+                if value > best:
+                    best = value
+                    if value > alpha:
+                        alpha = value
+                        bestMove = mv
+                        if alpha >= beta:
+                            break
+            
+            size , dst , src = bestMove
+            
+            if best <= alpha_orig:
+                boundType = UPPER # the real value is at most best
+            elif best >= beta:
+                boundType = LOWER # the real value is at least best
+            else:
+                boundType = EXACT
+            self.transposition_table[key] = (best , size | dst << DST_SHIFT | src << SRC_SHIFT, depth , boundType)
+            # (evaluation: int, best move: Move, depth: int, bound: BoundType)
+            return best
+        finally:
+            self.path.discard(key)

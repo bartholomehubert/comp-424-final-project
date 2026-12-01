@@ -615,7 +615,7 @@ class StudentAgent(Agent):
 
     def value_after(self, player: int, mv: MoveTuple, depth: int, alpha: int, beta: int, ply: int, dist: int):
         """Value for `player` of playing `mv` now, searched `depth` plies deep (including mv)."""
-        if not self.board: raise RuntimeError("board not yet created")
+        if not self.board: raise RuntimeError("board not yet created") # should not happen
 
         w = self.board.execute_move(mv)
         try:

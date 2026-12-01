@@ -1,120 +1,580 @@
 """Student agent: edit ONLY this file."""
 from agents.agent import Agent
 from store import register_agent
-from helpers import (Move, execute_move, check_winner, copy_state, top_view)
-from constants import BOARD_SIZE, SMALL, MEDIUM, LARGE, OBSTACLE, STEP_TIME_LIMIT
+from helpers import Move
+import constants
+from constants import SMALL, LARGE, MEDIUM, BOARD_SIZE, OBSTACLE
+import random
 import numpy as np
 import time
 
-from collections.abc import Generator
+OPEN, ME, OPPONENT = 0, 2, 1 # DO NOT TOUCH
 
-CELLS = [(r, c) for r in range(BOARD_SIZE) for c in range(BOARD_SIZE)]
+# PARAMETERS FOR MOVE ORDERING 
 
-# adapted to yield moves lazily instead of returning the entire list
-def get_valid_moves_gen(board: np.ndarray, reserves: np.ndarray, player: int) -> Generator[Move]:
-    """Return every legal move of `player` as a generator of Move.
-    """
-    owners, sizes = top_view(board)
-    own, sz = owners.tolist(), sizes.tolist()
+MOVE_SIZE_ORDERING_PLACEMENT = (LARGE,MEDIUM,SMALL) # moves from the reserve use these sizes in this order
+MOVE_SIZE_ORDERING_BOARD_MOVE = (SMALL,MEDIUM,LARGE) # moves from a src -> dst privilegiate the sizes in this order
 
-    for s in (SMALL, MEDIUM, LARGE):
-        if reserves[player, s] < 1:
+MOVE_ONTO_ORDERING_PLACEMENT = (OPPONENT , OPEN , ME )  # privilegiate moves from reserves to go onto 
+MOVE_ONTO_ORDERING_BOARD_MOVE = (OPPONENT , OPEN , ME )  # privilegiate moves src->dst to go onto the cells occupied
+PRIVILEGIATE_PLACEMENTS = True # privilegiate moves that move from the reserves onto the board
+
+# its not a parameter but we also privilegiate the moves that are part of the most lines that can win, i.e cells in the same row or column or diagonal as block are part of 1 or 2 winning lines, while the others are part of 2 or 3 winning lines.
+
+# END OF PARAMETERS FOR MOVE ORDERING
+
+OBSTACLE_CODE = 63 # only 1's
+
+PIECES_BIT = [[1, 4, 16], [2, 8, 32]]
+
+NUM_BITS_SIZE = 2
+NUM_BITS_DST = 4
+NUM_BITS_SRC = 5
+
+SIZE_MASK = (1 << NUM_BITS_SIZE) - 1
+DST_SHIFT = NUM_BITS_SIZE
+DST_MASK = (1 << NUM_BITS_DST) - 1
+SRC_SHIFT = NUM_BITS_SIZE + NUM_BITS_DST
+PLACEMENT_SRC = 16
+
+MoveTuple = tuple[int, int, int]
+
+ROW_WIN_MASK = 0b1111
+COLUMN_WIN_MASK = 0b0001_0001_0001_0001
+
+MAIN_DIAGONAL = (0, 5, 10, 15)
+ANTI_DIAGONAL = (3, 6, 9, 12)
+
+MAIN_DIAGONAL_WIN_MASK = sum(2**i for i in  MAIN_DIAGONAL)
+ANTI_DIAGONAL_WIN_MASK = sum(2**i for i in  ANTI_DIAGONAL)
+
+ROW_WINS = [ROW_WIN_MASK , ROW_WIN_MASK << 4 , ROW_WIN_MASK << 8 , ROW_WIN_MASK << 12]
+COLUMN_WINS = [COLUMN_WIN_MASK , COLUMN_WIN_MASK << 1 , COLUMN_WIN_MASK << 2 , COLUMN_WIN_MASK << 3 ]
+ALL_LINES = ROW_WINS + COLUMN_WINS + [MAIN_DIAGONAL_WIN_MASK, ANTI_DIAGONAL_WIN_MASK]
+
+ZOBRIST_LENGHT = 64
+ZOBRIST_SEED = 1469598103934
+
+CENTER, EDGE, CORNER = 0, 1, 2
+
+CELL_TYPE = [
+    CORNER, EDGE,   EDGE,   CORNER,
+    EDGE,   CENTER, CENTER, EDGE,
+    EDGE,   CENTER, CENTER, EDGE,
+    CORNER, EDGE,   EDGE,   CORNER
+]
+
+'''
+Note:
+This class uses a flat list for the board, so for all functions taking a cell index parameter, convert from 2D to 1D using 
+ 
+cell = row * 4 + column
+
+Board representation: 
+each entry in the board is represented by an integer, thought we only care about the first 6 bits. the 6 bits represent the stack of the original numpy board.
+For example, let's say one cell of the original numpy board is represented as [1 , 2 ,0]:
+- player 1 has a small piece in the cell
+- player 2 is covering that small piece with his own medium 
+- nobody has a large piece 
+
+then, the integer representing that cell will have the first 6 bits set as 001001, where each size is represented as 2 bits.
+with the far right 2 bits being the large piece and the far left 2 bits being the small piece, and the middle 2 bits being the medium piece.
+
+For each size, let's say the 2 bits have value x. 
+If x==0, then nobody owns this size. 
+If x ==1 (01), then player 1 owns this size. 
+If x==2 (10), then player2 owns this size. 
+
+So, let's do another example. given a cell 010110, we split the bits: 01 (large) 01(medium) 10(small)
+
+So, we have that the small piece of player 2 is covered by the medium and large piece of player1.
+
+Note that if a cell == 111111, then this cell is occupied by the block 
+
+'''
+
+'''
+    format of move: \n
+    bits 0-1: size. We only need 2 bits since size is s/m/l
+    bits 2-5: dstCell. the index of the dst cell in the flat list. it uses 4 bits, so we can represent all 15 cells
+    bits 6-10: srcCell. a value of 16 means its a move from the reserves (placement). it uses 5 bits, so we can represent all 15 cells, plus the value 16
+'''
+class Board:
+     
+    def step(self, board: np.ndarray, reserves: np.ndarray, player: int) -> None: # called everytime we step()
+        
+        self._player = player - 1 # convert 1->0 , 2->1 
+        self._board = [convert_entry(entry) for entry in board.reshape(16, 3)]
+        self.reserves = reserves[1:].reshape(-1).tolist()
+        
+        self._compute_initial_hash()
+        self._compute_initial_top_pieces()
+        self._compute_initial_top_sizes()
+        self._compute_initial_top_mask()
+        
+    
+    def __init__(self, board: np.ndarray) -> None: # the work here is done once
+       
+        self.block_position = int(np.flatnonzero(board[:, :, 0] == OBSTACLE)[0])
+        self.block_row = self.block_position // BOARD_SIZE
+        self.block_bit = 1 << self.block_position
+
+        self.init_zobrist()
+    
+        self.active_lines = tuple(line for line in ALL_LINES if (line & self.block_bit) == 0)
+        
+        self.winning_lines_per_cell = [self.get_lines_for_cell(cell_index) for cell_index in range(16)] + [()] #last is for a placement
+        self.cell_order = sorted((c for c in range(16) if c != self.block_position), key=lambda c: -len(self.winning_lines_per_cell[c]))
+        self.cell_order_reversed = self.cell_order[::-1]
+         
+        self.has_symmetry = False
+        self.main_diagonal = False
+        
+        if CELL_TYPE[self.block_position] != EDGE:
+            self.main_diagonal = False
+            if self.block_position in MAIN_DIAGONAL:
+                self.has_symmetry = True
+                self.main_diagonal = True
+                self.DIAGONAL_MAP = [((i & 3) << 2) | (i >> 2) for i in range(16)]
+            elif self.block_position in ANTI_DIAGONAL:
+                self.has_symmetry = True
+                self.DIAGONAL_MAP = [15 - ((i & 3) * 4 + (i >> 2)) for i in range(16)]
+                
+                
+    
+    def get_lines_for_cell(self, cell_index):
+        cell_bit = 1 << cell_index
+        return tuple(line for line in self.active_lines if line & cell_bit)
+            
+    '''
+    self.top_mask[0] = cells for which player0 small piece is on top
+    self.top_mask[1] = cells for which player1 small piece is on top
+    self.top_mask[2] = cells for which player0 medium piece is on top
+    self.top_mask[3] = cells for which player1 medium piece is on top
+    self.top_mask[4] = cells for which player0 large piece is on top
+    self.top_mask[5] = cells for which player1 large piece is on top
+    '''
+    
+    def _compute_initial_top_mask(self):
+        self.top_mask = [0] * 6 
+        
+        for cell_index, cell in enumerate(self._board):
+            if cell == 0 or cell_index == self.block_position: continue
+            self.top_mask[cell.bit_length() - 1] |= 1 << cell_index
+    
+    
+    def _compute_initial_top_pieces(self):
+        self.top_pieces = [0, 0]
+        
+        for i, cell in enumerate(self._board):
+            size = cell.bit_length() - 1
+            if size == -1 or i == self.block_position: continue
+            
+            self.top_pieces[size % 2] |= (1 << i)
+  
+    def init_zobrist(self):
+        r = random.Random(ZOBRIST_SEED)
+        # TODO: replace the numbers by the len of the board and reserves and number of bits of a cell
+        self.zobrist_board_hash = [[r.getrandbits(ZOBRIST_LENGHT) for _ in range(6)] for _ in range(16)] # hash of the board
+        self.zobrist_player_hash = r.getrandbits(ZOBRIST_LENGHT) # hash of which turn it is to play
+        self.zobrist_reserves_hash = [[r.getrandbits(ZOBRIST_LENGHT)  for _ in range(4)]for _ in range(6)] # hash of the reserves.
+
+    
+    def _compute_initial_hash(self):
+        self.current_hash = 0
+        self.symmetric_hash = 0
+        if self._player == 1:
+            self.current_hash ^= self.zobrist_player_hash
+    
+        for i, num_size in enumerate(self.reserves):
+            self.current_hash ^= self.zobrist_reserves_hash[i][num_size]
+            
+        self.symmetric_hash = self.current_hash # this does not change when the board gets reversed
+        
+        
+        for cell_index , cell in enumerate(self._board):
+            if cell_index == self.block_position: continue
+             
+            for i in range(cell.bit_length()): #guarranted to be less than 6,
+                if cell & (1 << i) !=0: # check if bit is set.
+                    self.current_hash ^= self.zobrist_board_hash[cell_index][i]
+                    
+                    if self.has_symmetry:
+                        self.symmetric_hash ^= self.zobrist_board_hash[self.DIAGONAL_MAP[cell_index]][i]
+    
+    def _compute_initial_top_sizes(self):
+        self.top_sizes = [0 for _ in range(16)]
+        for index , cell in enumerate(self._board):
+            if index == self.block_position:
+                self.top_sizes[index] = 3
+                continue
+            self.top_sizes[index] =(cell.bit_length()-1) //2
+               
+    
+    
+    def execute_move(self, move: MoveTuple) ->int:
+        '''applies the move and returns who won after making this move : 0 = no one, 1 = player1 won, 2 = player2 won'''
+        self._apply_move(move)
+        return 1 + self._check_winner(move)
+
+
+    def undo_move(self, move: MoveTuple):
+        self._apply_move(move, undo=True)
+
+
+    def _apply_move(self, move: MoveTuple, undo: bool = False):
+        size, dst, src = move
+
+        mover = 1 - self._player if undo else self._player
+        other_player = 1 - mover
+
+        piece = PIECES_BIT[mover][size]
+
+        if src == PLACEMENT_SRC:
+            old_top = self._board[dst].bit_length() - 1
+            if undo:
+                self._board[dst] ^= piece
+                self.reserves[mover * 3 + size] += 1
+            else:
+                self._board[dst] |= piece
+                self.reserves[mover * 3 + size] -= 1
+
+            dst_mask = 1 << dst
+            self.top_pieces[0] &= ~dst_mask
+            self.top_pieces[1] &= ~dst_mask
+
+            new_top_from_cell = self._board[dst].bit_length() - 1
+            self.top_sizes[dst] = new_top_from_cell // 2 
+            
+            if old_top != -1:
+                self.top_mask[old_top] &= ~dst_mask
+            if new_top_from_cell != -1:  
+                self.top_mask[new_top_from_cell] |= dst_mask
+                
+
+            if new_top_from_cell >= 0:
+                self.top_pieces[new_top_from_cell % 2] |= dst_mask
+
+        else:
+            from_cell = dst if undo else src
+            to_cell = src if undo else dst
+            
+            old_to_top = self._board[to_cell].bit_length() - 1
+            old_from_top = self._board[from_cell].bit_length() - 1
+
+            self._board[from_cell] ^= piece
+            self._board[to_cell] |= piece
+
+            from_mask = 1 << from_cell
+            to_mask = 1 << to_cell
+
+            self.top_pieces[0] &= ~from_mask
+            self.top_pieces[1] &= ~from_mask
+
+            new_top_from_cell = self._board[from_cell].bit_length() - 1
+            self.top_sizes[from_cell] = new_top_from_cell // 2 # piece under it, or -1 if the cell is now empty
+            self.top_sizes[to_cell] = size
+
+            if new_top_from_cell >= 0:
+                self.top_pieces[new_top_from_cell % 2] |= from_mask
+                self.top_mask[new_top_from_cell] |= from_mask # add the new size of the from size
+
+            # remove the previous sizes
+            if old_from_top != -1:
+                self.top_mask[old_from_top] &= ~from_mask
+            if old_to_top != -1:
+                self.top_mask[old_to_top] &= ~to_mask
+                
+            self.top_mask[size *2 + mover] |= to_mask
+            
+            self.top_pieces[mover] |= to_mask
+            self.top_pieces[other_player] &= ~to_mask
+
+        self.update_hash(size, dst, src , mover,undo)
+        self._player = 1 - self._player
+            
+    def get_top_piece(self, cell: int)-> tuple [int , int]: 
+        '''
+        returns the size and who owns the top piece: (player , size)'''
+        if cell == self.block_position: return (0, 3)
+        most = self._board[cell].bit_length() - 1
+        if(most == -1): return (0, 0)
+        return (1 + most % 2, most // 2)
+
+    def owned_by(self, cell: int): # between 0 1 2 or 3
+        if cell == self.block_position: return 3
+        most = self._board[cell].bit_length() - 1
+        if most == -1: return 0
+        return 1 + most % 2
+    
+    def update_hash(self, size, dst, src, mover, undo = False):
+    
+        self.current_hash ^= self.zobrist_player_hash
+        
+        if src == PLACEMENT_SRC:
+            new_num_size = mover * 3 + size
+                
+            previous_quantity_offset = -1 if undo else 1
+            self.current_hash ^= self.zobrist_reserves_hash[new_num_size][self.reserves[new_num_size]]
+            self.current_hash ^= self.zobrist_reserves_hash[new_num_size][self.reserves[new_num_size] + previous_quantity_offset]
+            
+            if self.has_symmetry:
+                self.symmetric_hash ^= self.zobrist_reserves_hash[new_num_size][self.reserves[new_num_size]]
+                self.symmetric_hash ^= self.zobrist_reserves_hash[new_num_size][self.reserves[new_num_size] + previous_quantity_offset]
+                
+        else:
+            self.current_hash ^= self.zobrist_board_hash[src][size*2 + mover]
+            
+            if self.has_symmetry:
+                
+                self.symmetric_hash ^= self.zobrist_board_hash[self.DIAGONAL_MAP[src]][size*2 + mover]
+                
+        self.current_hash ^= self.zobrist_board_hash[dst][size * 2 + mover]
+        if self.has_symmetry:
+            self.symmetric_hash ^= self.zobrist_board_hash[self.DIAGONAL_MAP[dst]][size*2 + mover]
+    
+    def _check_winner(self, last_move: MoveTuple) -> int:
+        # we are checking SRC because moving a piece might have uncovered one under it at src.
+        # dst comes first since the winning move is most likely on the destination tile
+        lines_per_cell = self.winning_lines_per_cell
+        _, dst, src = last_move
+        lines = lines_per_cell[dst] + lines_per_cell[src]
+        p = self._player
+        for player in (p, 1 - p): # start with the player whose turn it is to play, because of rule 26
+            player_top_pieces = self.top_pieces[player]
+            for line in lines:
+                if player_top_pieces & line == line:
+                    return player
+        return -1
+    
+    def check_move_validity(self, move: MoveTuple):
+        size , dst , src = move
+        
+        if size < 0 or size > 2 or dst < 0 or dst > 15 or src < 0 or src > PLACEMENT_SRC or src == dst: return False # incorrect values
+        
+        if src == self.block_position or dst == self.block_position: return False # moving onto, or from the block position
+        
+        if src == PLACEMENT_SRC: 
+            if self.reserves[self._player * 3 + size] == 0: return False # no more pieces of that size in the reserves
+            
+        else:
+            top_piece = (self._board[src].bit_length() -1)
+            true_size=  top_piece // 2
+            if true_size!= size or top_piece % 2 != self._player: return False # the case where the src is empty is covered, source: trust me bro
+        
+        dst_size =  (self._board[dst].bit_length() -1)  //2
+        
+        # size from the move and the src size must be the same, and also must check if the player owns 
+        return size > dst_size # src being empty is also englobed in this
+    
+    def highest_reserve_size(self, player: int) -> int:
+        for size in (2, 1, 0):
+            if self.reserves[player * 3 + size]:
+                return size
+        return -1 
+    
+
+    def get_valid_moves(self) -> list[MoveTuple]: 
+        moves = self.get_preventing_moves()
+        if moves:
+            return moves
+         
+        me = self._player
+        top = self.top_sizes
+        board = self._board
+        
+        
+        # cells for which each size can be put on.
+        cells = self.cell_order
+        targets = ([c for c in cells if top[c] < 0],
+                   [c for c in cells if top[c] < 1],
+                   [c for c in cells if top[c] < 2])
+
+        # placements from the reserves
+        placements = ([], [], [])
+        base = me * 3
+        for size in MOVE_SIZE_ORDERING_PLACEMENT:
+            if self.reserves[base + size]:
+                for dst in targets[size]:
+                    top_bit = board[dst].bit_length() - 1 # -1 = empty,
+                    placements[OPEN if top_bit < 0 else (ME if top_bit & 1 == me else OPPONENT)].append((size, dst, PLACEMENT_SRC))
+
+        # moves that are not placements
+        sources = ([], [], [])
+        own = self.top_pieces[me]
+        for src in self.cell_order_reversed:
+            if own >> src & 1: # check if own that cell 
+                sources[top[src]].append(src)
+
+        board_moves = ([], [], [])
+        for size in MOVE_SIZE_ORDERING_BOARD_MOVE:
+            for src in sources[size]:
+                for dst in targets[size]:
+                    top_bit = board[dst].bit_length() - 1
+                    board_moves[OPEN if top_bit < 0 else (ME if top_bit & 1 == me else OPPONENT)].append((size, dst, src))
+
+        p0, p1, p2 = MOVE_ONTO_ORDERING_PLACEMENT
+        b0, b1, b2 = MOVE_ONTO_ORDERING_BOARD_MOVE
+        placement_moves = placements[p0] + placements[p1] + placements[p2]
+        moves_on_board = board_moves[b0] + board_moves[b1] + board_moves[b2]
+        if PRIVILEGIATE_PLACEMENTS:
+            return placement_moves + moves_on_board
+        return moves_on_board + placement_moves
+    
+    
+    def get_preventing_moves(self):
+        # TODO: get moves that will prevent the opponent from winning immediately
+        # will also return the moves in order
+        return []
+   
+    def can_win_now(self):
+        # TODO: returns the move to win now, or None if there is no opportunity to win immediately
+        pass
+   
+def move_from_move_tuple(move : MoveTuple) -> Move:
+    size , dst, src = move
+    dstRow, dstColumn = int(dst /4) , dst % 4
+    src = None if src == PLACEMENT_SRC else (int(src /4) , src % 4)
+    return Move(src , (dstRow , dstColumn) , size)
+
+def move_tuple_from_move(move : Move) -> MoveTuple:
+    return (move.size , move.dest[0] *4 + move.dest[1], PLACEMENT_SRC if move.src is None else move.src[0] *4 + move.src[1])
+
+def convert_entry(entry: np.ndarray) -> int:
+    representation = 0
+
+    for i, player in enumerate(entry):
+        if player == 0:
             continue
-        for (r, c) in CELLS:
-            if own[r][c] != OBSTACLE and sz[r][c] < s:
-                yield Move(None, (r, c), s)
 
-    for (r, c) in CELLS:
-        if own[r][c] != player:
-            continue
-        s = sz[r][c]
-        for (r2, c2) in CELLS:
-            if (r2, c2) != (r, c) and own[r2][c2] != OBSTACLE and sz[r2][c2] < s:
-                yield Move((r, c), (r2, c2), s)
+        if player == 3:
+            return OBSTACLE_CODE
 
+        player -= 1
+        representation |= PIECES_BIT[player][i]
 
-# copy-pasted from greedy agent
-def after(board, reserves, player, move):
-    b, r = copy_state(board, reserves)
-    execute_move(b, r, player, move)
-    return b, r
+    return representation
+
+def print_move(move: MoveTuple):
+    size , dst , src = move
+    print(f'Size: {size}, dst: {dst}, src: {src}')
 
 class Timeout(Exception):
     pass
 
 
-# TODO
-def evaluate(board, root):
+def evaluate(b: Board, player: int):
+    """Score the position for `player`: open lines of `player` count plus, the opponent's count minus.
+
+    A line is open for a player if no opponent piece is on top in any of its cells. More pieces
+    in an open line are worth much more (weights grow quickly).
     """
-    The evaluation function
-    """
-    return 0
-    
+    LINE_WEIGHTS = [0, 1, 5, 25, 0]
+
+    score = 0
+    for line in b.active_lines:
+
+        x = b.top_pieces[player - 1] & line
+        y = b.top_pieces[2 - player] & line
+
+        if x:
+            if not y:
+                score += LINE_WEIGHTS[x.bit_count()]
+        elif y:
+            score -= LINE_WEIGHTS[y.bit_count()]
+    return score
+
+
+WIN = 1_000_000
+
 @register_agent("student_agent")
 class StudentAgent(Agent):
-    def __init__(self):
+
+    def __init__(self, seed=None, max_depth=5):
         super().__init__()
         self.name = "StudentAgent"
         self.deadline = 0
-        self.max_depth = 4
+        self.max_depth = max_depth
+        self.calls = 0
+        self.board = None
 
-    def alphabeta(self, board: np.ndarray, reserves: np.ndarray, player: int, root: int, depth: int, alpha: float, beta: float):
-        """
-        player: the player that is taking his turn
-        root: the max player
-        """
-        other = 3 - root # trick to get the number of the other player
-        opponent = 3 - player
+    def step(self, board : np.ndarray, reserves: np.ndarray, player: int, opponent: int):
+        # stop 200ms before the deadline, we may want to think of a better way to stop
+        self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.2
 
-        w = check_winner(board, opponent) # the second arg is the player that JUST MOVED
-        if w == root:
-            return 1 + depth # heuristic to prioritize fast wins
-        if w == other:
-            return -(1 + depth)
+        self.ply = 2 * self.calls + player - 1 # player 1 always moves first
+        self.calls += 1
+
+        if not self.board:
+            self.board = Board(board)
+
+        self.board.step(board, reserves, player)
+
+        moves = self.board.get_valid_moves()
+        best = moves[0]
+        for depth in range(1, self.max_depth + 1):
+            self.partial_best = None
+            try:
+                value, best = self.search_root(player, depth, moves)
+            except Timeout:
+                if self.partial_best is not None:
+                    best = self.partial_best
+                break
+            moves.remove(best)
+            moves.insert(0, best)
+            if abs(value) >= WIN - 1000:
+                break
+        return move_from_move_tuple(best)
+
+    def search_root(self, player: int, depth: int, moves: list[MoveTuple]):
+        best_value, best_move = -2 * WIN, moves[0]
+        alpha = -2 * WIN
+        for mv in moves:
+            value = self.value_after(player, mv, depth, alpha, 2 * WIN, self.ply, 0)
+            if value > best_value:
+                best_value, best_move = value, mv
+                self.partial_best = mv
+            alpha = max(alpha, value)
+        return best_value, best_move
+
+    def value_after(self, player: int, mv: MoveTuple, depth: int, alpha: int, beta: int, ply: int, dist: int):
+        """Value for `player` of playing `mv` now, searched `depth` plies deep (including mv)."""
+        if not self.board: raise RuntimeError("board not yet created")
+
+        w = self.board.execute_move(mv)
+        try:
+            if w == player:
+                return WIN - dist
+            if w:
+                return -(WIN - dist)
+            if ply + 1 >= constants.MAX_PLIES:
+                return 0
+            return -self.negamax(3 - player, depth - 1, -beta, -alpha, ply + 1, dist + 1)
+        finally: 
+            # finally runs before the returns in the try
+            self.board.undo_move(mv)
+
+    def negamax(self, player: int, depth: int, alpha: int, beta: int, ply: int, dist: int):
+        """Value of the position for `player`, who is to move."""
+
+        if not self.board: raise RuntimeError("board not yet created")
 
         if time.perf_counter() > self.deadline:
             raise Timeout
-        
-        if depth == 0: 
-            return evaluate(board, root)
+        if depth == 0:
+            return evaluate(self.board, player)
 
-        maximize = (player == root)
+        moves = self.board.get_valid_moves()
+        if not moves:
+            return -(WIN - dist)
 
-        has_moved = False
-
-        for mv in get_valid_moves_gen(board, reserves, player):
-            has_moved = True
-            b, r = after(board, reserves, player, mv)
-            v = self.alphabeta(b, r, opponent, root, depth - 1, alpha, beta)
-            if maximize:
-                alpha = max(alpha, v)
-            else:
-                beta = min(beta, v)
-
-            if alpha >= beta:
-                break
-
-        if not has_moved: # no more moves or reserves empty
-            return 0
-
-        return alpha if maximize else beta
- 
-
-    def step(self, board, reserves, player, opponent):
-        # stop after 95% of the allowed time, we may want to think of a better way to stop
-        self.deadline = time.perf_counter() + STEP_TIME_LIMIT * 0.90
-
-        best, best_value = None, float('-inf')
-        for mv in get_valid_moves_gen(board, reserves, player):
-            b, r = after(board, reserves, player, mv)
-
-            try: 
-                v = self.alphabeta(b, r, opponent, player, self.max_depth - 1, best_value, float('inf'))
-            except Timeout:
-                break
-
-            if best is None or v > best_value:
-                best, best_value = mv, v
-
+        best = - 2 * WIN
+        for mv in moves:
+            value = self.value_after(player, mv, depth, alpha, beta, ply, dist)
+            if value > best:
+                best = value
+                if value > alpha:
+                    alpha = value
+                    if alpha >= beta:
+                        break
         return best
-

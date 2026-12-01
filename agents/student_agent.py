@@ -594,7 +594,7 @@ class StudentAgent(Agent):
         self.deadlinePassed = 0 # number of times the timeout exception was called
 
     def step(self, board : np.ndarray, reserves: np.ndarray, player: int, opponent: int):
-        print(self.deadlinePassed)
+        
 
         # stop 200ms before the deadline, we may want to think of a better way to stop
         self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.15

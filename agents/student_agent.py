@@ -572,7 +572,9 @@ class StudentAgent(Agent):
         self.deadline = 0
         self.max_depth = max_depth
         self.calls = 0
-        self.board = None
+        self.board : Board = None
+        self.matchHistory = {} # history of the board states of the game, only when it has been our turn
+        
 
     def step(self, board : np.ndarray, reserves: np.ndarray, player: int, opponent: int):
         # stop 200ms before the deadline, we may want to think of a better way to stop
@@ -587,6 +589,11 @@ class StudentAgent(Agent):
         self.board.step(board, reserves, player)
 
         moves = self.board.get_valid_moves()
+        hist = self.matchHistory.get(self.board.current_hash)
+        if hist is not None:
+            moves.remove(hist)
+            moves.insert(0, hist)
+        
         best = moves[0]
         for depth in range(1, self.max_depth + 1):
             self.partial_best = None
@@ -600,11 +607,14 @@ class StudentAgent(Agent):
             moves.insert(0, best)
             if abs(value) >= WIN - 1000:
                 break
+        self.matchHistory[self.board.current_hash] = best
         return move_from_move_tuple(best)
 
     def search_root(self, player: int, depth: int, moves: list[MoveTuple]):
         best_value, best_move = -2 * WIN, moves[0]
         alpha = -2 * WIN
+        
+            
         for mv in moves:
             value = self.value_after(player, mv, depth, alpha, 2 * WIN, self.ply, 0)
             if value > best_value:

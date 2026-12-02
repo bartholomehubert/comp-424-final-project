@@ -677,6 +677,7 @@ class StudentAgent(Agent):
             mirrored = True
         if entry is None or entry[3] == UPPER:
             return None
+     
         size, dst, src = decode_move(entry[1])
         if mirrored:
             m = b.DIAGONAL_MAP
@@ -737,7 +738,7 @@ class StudentAgent(Agent):
                 size, dst, src = decode_move(move)
                 mirror = self.board.DIAGONAL_MAP
                 contains = (value, encode_move((size, mirror[dst], mirror[src])), entry_depth, bound)
-        
+                
         suggested = None       
         if contains is not None:
             value, move, entry_depth, bound = contains
@@ -762,32 +763,36 @@ class StudentAgent(Agent):
         if depth == 0:
             return evaluate(self.board, player)
 
-        
-        moves = self.board.get_valid_moves()
-        if not moves:
-            return -(WIN - dist)
-
-        if suggested is not None:
-            try:
-                moves.remove(suggested)
-                moves.insert(0, suggested)
-            except ValueError:
-                pass
         self.path.add(key)
         try:
             alpha_orig = alpha # for comparing against the boundType
             best = - 2 * WIN
-            bestMove = moves[0]
+            bestMove: MoveTuple | None = None
 
-            for mv in moves:
-                value = self.value_after(player, mv, depth, alpha, beta, ply, dist)
-                if value > best:
-                    best = value
-                    if value > alpha:
-                        alpha = value
-                        bestMove = mv
-                        if alpha >= beta:
-                            break
+            if suggested is not None and self.board.check_move_validity(suggested):
+                value = self.value_after(player, suggested, depth, alpha, beta, ply, dist)
+                best = value
+                bestMove = suggested
+                if value > alpha:
+                    alpha = value
+
+            if alpha < beta or bestMove is None:
+                moves = self.board.get_valid_moves()
+                if not moves:
+                    return -(WIN - dist)
+                if bestMove is None:
+                    bestMove = moves[0]
+                for mv in moves:
+                    if mv == suggested:
+                        continue
+                    value = self.value_after(player, mv, depth, alpha, beta, ply, dist)
+                    if value > best:
+                        best = value
+                        if value > alpha:
+                            alpha = value
+                            bestMove = mv
+                            if alpha >= beta:
+                                break
             
             size , dst , src = bestMove
             

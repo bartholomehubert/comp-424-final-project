@@ -115,13 +115,13 @@ class Board:
         self._compute_initial_top_mask()
         
     
-    def __init__(self, board: np.ndarray) -> None: # the work here is done once
+    def __init__(self, board: np.ndarray , reserves : np.ndarray, player: int) -> None: # the work here is done once
        
         self.block_position = int(np.flatnonzero(board[:, :, 0] == OBSTACLE)[0])
-        self.block_row = self.block_position // BOARD_SIZE
         self.block_bit = 1 << self.block_position
-
-        self.init_zobrist()
+        self.size_removed = reserves[player].tolist().index(2)
+        print(f'size removed {self.size_removed}, block position: {self.block_position}')
+        
     
         self.active_lines = tuple(line for line in ALL_LINES if (line & self.block_bit) == 0)
         
@@ -622,7 +622,7 @@ class StudentAgent(Agent):
         self.calls += 1
 
         if not self.board:
-            self.board = Board(board)
+            self.board = Board(board, reserves, player)
 
         self.board.step(board, reserves, player)
         self.game_positions.add(self.board.current_hash)

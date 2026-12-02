@@ -656,14 +656,15 @@ class StudentAgent(Agent):
         self.board.execute_move(best)
         self.game_positions.add(self.board.current_hash)
         self.board.undo_move(best)
-        '''
+        
         stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(1.0 * self.deadlinePassed) / self.calls}\n num keys in transposition table: {len(self.transposition_table)}'
         if abs(value) >= WIN - 1000:
-            print(f'Proven {"win" if value > 0 else "loss"}. {stats}\n')
+            n = WIN - abs(value)
+            print(f'Proven {"win" if value > 0 else "loss"} at ply {self.ply + n}. {stats}\n')
             pass
         elif self.calls == 50:
             print(f'Last Call. {stats} \n')
-        '''
+        
 
         return move_from_move_tuple(best)
 

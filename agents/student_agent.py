@@ -614,6 +614,7 @@ class StudentAgent(Agent):
         
         if len(self.transposition_table) >= 1_800_000: # should not happen in practice
             self.transposition_table.clear()
+            print("overflowed the transposition table")
         # stop 200ms before the deadline, we may want to think of a better way to stop
         self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.15
 
@@ -657,12 +658,14 @@ class StudentAgent(Agent):
         self.game_positions.add(self.board.current_hash)
         self.board.undo_move(best)
         
-        stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(1.0 * self.deadlinePassed) / self.calls}\n num keys in transposition table: {len(self.transposition_table)}'
+        
         if abs(value) >= WIN - 1000:
+            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(1.0 * self.deadlinePassed) / self.calls}\n num keys in transposition table: {len(self.transposition_table)}'
             n = WIN - abs(value)
             print(f'Proven {"win" if value > 0 else "loss"} at ply {self.ply + n}. {stats}\n')
-            pass
+            
         elif self.calls == 50:
+            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(1.0 * self.deadlinePassed) / self.calls}\n num keys in transposition table: {len(self.transposition_table)}'
             print(f'Last Call. {stats} \n')
         
 

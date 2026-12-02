@@ -3,7 +3,7 @@ from agents.agent import Agent
 from store import register_agent
 from helpers import Move
 import constants
-from constants import SMALL, LARGE, MEDIUM, BOARD_SIZE, OBSTACLE
+from constants import SMALL, LARGE, MEDIUM, BOARD_SIZE, OBSTACLE , MAX_PLIES
 import random
 import numpy as np
 import time
@@ -579,11 +579,10 @@ TranspositionEntry = tuple[int, int , int , int]
 @register_agent("student_agent")
 class StudentAgent(Agent):
 
-    def __init__(self, seed=None, max_depth=6):
+    def __init__(self, seed=None):
         super().__init__()
         self.name = "StudentAgent"
         self.deadline = 0
-        self.max_depth = max_depth
         self.calls = 0
         self.board : Board = None
         self.match_history = {} # history of the board states of the game, only when it has been our turn
@@ -624,7 +623,7 @@ class StudentAgent(Agent):
                 pass
 
         best = moves[0]
-        for depth in range(1, self.max_depth + 1):
+        for depth in range(1, MAX_PLIES - self.ply+1):
             self.partial_best = None
             try:
                 value, best = self.search_root(player, depth, moves)

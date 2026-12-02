@@ -585,16 +585,18 @@ class StudentAgent(Agent):
         self.deadline = 0
         self.calls = 0
         self.board : Board = None
-        self.match_history = {} # history of the board states of the game, only when it has been our turn
         self.transposition_table : dict[int , TranspositionEntry] = {}
         # transposition has values ()
         self.game_positions = set() # hashes of the positions reached in the real game, 
         self.path = set() # hashes of the positions on the line currently being searched
         self.deadlinePassed = 0 # number of times the timeout exception was called
-
+        print("================new game===============")
+    
+    
     def step(self, board : np.ndarray, reserves: np.ndarray, player: int, opponent: int):
         
-
+        if len(self.transposition_table) >= 1_800_000: # should not happen in practice
+            self.transposition_table.clear()
         # stop 200ms before the deadline, we may want to think of a better way to stop
         self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.15
 
@@ -608,11 +610,6 @@ class StudentAgent(Agent):
         self.game_positions.add(self.board.current_hash)
 
         moves = self.board.get_valid_moves()
-        # the move we played last time we were in this position is searched first
-        hist = self.match_history.get(self.board.current_hash)
-        if hist is not None:
-            moves.remove(hist)
-            moves.insert(0, hist)
 
         tt_move = self.tt_move()
         if tt_move is not None:
@@ -621,7 +618,7 @@ class StudentAgent(Agent):
                 moves.insert(0, tt_move)
             except ValueError:
                 pass
-
+        value = 0
         best = moves[0]
         for depth in range(1, MAX_PLIES - self.ply+1):
             self.partial_best = None
@@ -634,14 +631,22 @@ class StudentAgent(Agent):
                 break
             moves.remove(best)
             moves.insert(0, best)
+
             if abs(value) >= WIN - 1000:
                 break
-        self.match_history[self.board.current_hash] = best
 
         # We need to add to game_positions the move we will play 
         self.board.execute_move(best)
         self.game_positions.add(self.board.current_hash)
         self.board.undo_move(best)
+        '''
+        stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(1.0 * self.deadlinePassed) / self.calls}\n num keys in transposition table: {len(self.transposition_table)}'
+        if abs(value) >= WIN - 1000:
+            print(f'Proven {"win" if value > 0 else "loss"}. {stats}\n')
+            pass
+        elif self.calls == 50:
+            print(f'Last Call. {stats} \n')
+        '''
 
         return move_from_move_tuple(best)
 
@@ -718,6 +723,15 @@ class StudentAgent(Agent):
         suggested = None       
         if contains is not None:
             value, move, entry_depth, bound = contains
+            if value >= WIN - 1000: # if this board state provides a known win for either player
+                value -= dist
+                if bound != UPPER:
+                    return value
+            elif value <= -(WIN - 1000):
+                value += dist
+                if bound != LOWER:
+                    return value
+
             if entry_depth >= depth:
                 if bound == EXACT: 
                     return value
@@ -765,7 +779,12 @@ class StudentAgent(Agent):
                 boundType = LOWER # the real value is at least best
             else:
                 boundType = EXACT
-            self.transposition_table[key] = (best , size | dst << DST_SHIFT | src << SRC_SHIFT, depth , boundType)
+            stored = best
+            if stored >= WIN - 1000:
+                stored += dist
+            elif stored <= -(WIN - 1000):
+                stored -= dist
+            self.transposition_table[key] = (stored , size | dst << DST_SHIFT | src << SRC_SHIFT, depth , boundType)
             # (evaluation: int, best move: Move, depth: int, bound: BoundType)
             return best
         finally:

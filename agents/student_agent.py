@@ -359,9 +359,9 @@ class Board:
     
 
     def get_valid_moves(self) -> list[MoveTuple]: 
-        moves = self.get_forced_moves()
-        if moves:
-            return moves
+        forced, winning = self.get_forced_moves()
+        if winning:
+            return forced
          
         me = self._player
         top = self.top_sizes
@@ -401,12 +401,14 @@ class Board:
         b0, b1, b2 = MOVE_ONTO_ORDERING_BOARD_MOVE
         placement_moves = placements[p0] + placements[p1] + placements[p2]
         moves_on_board = board_moves[b0] + board_moves[b1] + board_moves[b2]
-        if PRIVILEGIATE_PLACEMENTS:
-            return placement_moves + moves_on_board
-        return moves_on_board + placement_moves
+        moves = placement_moves + moves_on_board if PRIVILEGIATE_PLACEMENTS else moves_on_board + placement_moves
+        if forced:
+            forced_set = set(forced)
+            return forced + [m for m in moves if m not in forced_set]
+        return moves
     
     
-    def get_forced_moves(self) -> list[MoveTuple]:
+    def get_forced_moves(self) -> tuple[list[MoveTuple], bool]:
         me = self._player
         opp = 1 - me
         tm = self.top_mask
@@ -442,7 +444,7 @@ class Board:
             if missing and not missing & (missing - 1): # if its missing only 1 cell
                 dst = missing.bit_length() - 1
                 if reserve > top[dst]:
-                    return [(reserve, dst, PLACEMENT_SRC)] # this wins the current player, not the opponent
+                    return [(reserve, dst, PLACEMENT_SRC)], True # this wins the current player, not the opponent
                 
                 for size in range(top[dst] + 1, 3): 
                     for src, src_bit, revealed in sources[size]:
@@ -452,7 +454,7 @@ class Board:
                             after = (opp_cells | src_bit) & ~missing
                             if any(after & l == l for l in lines_per_cell[src]): #  check rule 26, if removing the top piece will make the enemy win
                                 continue
-                        return [(size, dst, src)] # winning by moving from one place to another
+                        return [(size, dst, src)], True # winning by moving from one place to another
                 continue 
             # end of checking the moves that can make the player win
             
@@ -475,7 +477,7 @@ class Board:
             owned_cells |= line & opp_cells # the cells that are part of the line that we need to cover to prevent opponent from winning
 
         if not threat_lines:
-            return []
+            return [], False
 
         allowed = threat_lines[0]
         for line in threat_lines[1:]:
@@ -505,7 +507,7 @@ class Board:
                                 continue
                         (large if size == 2 else board_moves).append((size, cell, src))
 
-        return large + placements + board_moves
+        return large + placements + board_moves, False
    
 def move_from_move_tuple(move : MoveTuple) -> Move:
     size , dst, src = move

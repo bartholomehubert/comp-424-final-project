@@ -549,7 +549,7 @@ def evaluate(b: Board, player: int):
     A line is open for a player if no opponent piece is on top in any of its cells. More pieces
     in an open line are worth much more (weights grow quickly).
     """
-    LINE_WEIGHTS = [0, 1, 5, 25, 0]
+    LINE_WEIGHTS = [0, 1, 5, 30, 0]
 
     tm = b.top_mask
     p = player - 1
@@ -566,7 +566,22 @@ def evaluate(b: Board, player: int):
                 score += LINE_WEIGHTS[x.bit_count()]
         elif y:
             score -= LINE_WEIGHTS[y.bit_count()]
-    return score
+    
+    # section about the strenght of the top pieces
+    SMALL_STRENGHT = 3
+    MEDIUM_STRENGHT = 4
+    LARGE_STRENGHT = 9
+    
+    LARGE_LEFT = 0
+    
+    my_strenght = tm[p].bit_count() * SMALL_STRENGHT +  tm[p + 2].bit_count() * MEDIUM_STRENGHT + tm[p + 4].bit_count() * LARGE_STRENGHT
+    if  b.reserves[p * 3 + 2]>0: 
+        my_strenght += LARGE_LEFT
+    their_strenght = tm[1-p].bit_count() * SMALL_STRENGHT +  tm[3-p].bit_count() * MEDIUM_STRENGHT + tm[5-p].bit_count() * LARGE_STRENGHT
+    if  b.reserves[(1 - p) * 3 + 2] >0: 
+            their_strenght += LARGE_LEFT
+    
+    return score + my_strenght - their_strenght
 
 
 WIN = 1_000_000

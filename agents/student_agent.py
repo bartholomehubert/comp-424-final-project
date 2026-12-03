@@ -547,7 +547,15 @@ class Timeout(Exception):
     pass
 
 
-LINE_WEIGHTS = (0, 1, 5, 6, 0)
+
+STATS_FORMAT = "Deadline passed: %d. ply number: %d. deadline to calls ratio : %.0f%% \n num keys in transposition table: %d, highest depth: %d"
+
+LINE_WEIGHTS = (0, 1, 2, 4, 0) # score of an open line by its number of top pieces (0 to 4)
+
+# strength of a top piece by its size
+SMALL_STRENGHT = 5
+MEDIUM_STRENGHT = 7
+LARGE_STRENGHT = 9
 
 
 def evaluate(b: Board, player: int):
@@ -573,10 +581,6 @@ def evaluate(b: Board, player: int):
             score -= LINE_WEIGHTS[y.bit_count()]
     
     # section about the strenght of the top pieces
-    SMALL_STRENGHT = 5
-    MEDIUM_STRENGHT = 7
-    LARGE_STRENGHT = 9
-    
     my_strenght = tm[p].bit_count() * SMALL_STRENGHT +  tm[p + 2].bit_count() * MEDIUM_STRENGHT + tm[p + 4].bit_count() * LARGE_STRENGHT
     their_strenght = tm[1-p].bit_count() * SMALL_STRENGHT +  tm[3-p].bit_count() * MEDIUM_STRENGHT + tm[5-p].bit_count() * LARGE_STRENGHT
 
@@ -603,7 +607,8 @@ class StudentAgent(Agent):
         # transposition has values ()
         self.game_positions = set() # hashes of the positions reached in the real game, 
         self.path = set() # hashes of the positions on the line currently being searched
-        self.deadlinePassed = 0 # number of times the timeout exception was called
+        self.deadline_passed = 0 # number of times the timeout exception was called
+        self.highest_depth_reached = 0
         print("================new game===============")
     
     
@@ -635,6 +640,7 @@ class StudentAgent(Agent):
                 pass
         value = 0
         best = moves[0]
+        
         for depth in range(1, MAX_PLIES - self.ply+1):
             self.partial_best = None
             try:
@@ -642,14 +648,16 @@ class StudentAgent(Agent):
             except Timeout:
                 if self.partial_best is not None:
                     best = self.partial_best
-                self.deadlinePassed+=1
+                self.deadline_passed+=1
                 break
+            
             moves.remove(best)
             moves.insert(0, best)
 
             if abs(value) >= WIN - 1000:
                 break
-
+        if depth > self.highest_depth_reached:
+            self.highest_depth_reached = depth 
         # We need to add to game_positions the move we will play 
         self.board.execute_move(best)
         self.game_positions.add(self.board.current_hash)
@@ -657,12 +665,14 @@ class StudentAgent(Agent):
         
         
         if abs(value) >= WIN - 1000:
-            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(self.deadlinePassed / self.calls):.0%}\n num keys in transposition table: {len(self.transposition_table)}'
+            stats = STATS_FORMAT % (self.deadline_passed, self.ply, 100 * self.deadline_passed / self.calls,
+                                    len(self.transposition_table), self.highest_depth_reached)
             n = WIN - abs(value)
             print(f'{"Proven" if n >1 else "immediate" if n==0 else "next move" } {"win" if value > 0 else "loss"} at ply {self.ply + n}. {stats}\n')
             
         elif self.calls == 50:
-            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(self.deadlinePassed / self.calls):.0%}\n num keys in transposition table: {len(self.transposition_table)}'
+            stats = STATS_FORMAT % (self.deadline_passed, self.ply, 100 * self.deadline_passed / self.calls,
+                                    len(self.transposition_table), self.highest_depth_reached)
             print(f'Last Call. {stats} \n')
         
 

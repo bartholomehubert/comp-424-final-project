@@ -121,6 +121,8 @@ class Board:
         self.block_bit = 1 << self.block_position
         self.size_removed = reserves[player].tolist().index(2)
         print(f'size removed {self.size_removed}, block position: {self.block_position}')
+
+        self.init_zobrist()
         
     
         self.active_lines = tuple(line for line in ALL_LINES if (line & self.block_bit) == 0)
@@ -551,7 +553,7 @@ def evaluate(b: Board, player: int):
     A line is open for a player if no opponent piece is on top in any of its cells. More pieces
     in an open line are worth much more (weights grow quickly).
     """
-    LINE_WEIGHTS = [0, 1, 5, 30, 0]
+    LINE_WEIGHTS = [0, 1, 5, 15, 0]
 
     tm = b.top_mask
     p = player - 1
@@ -570,8 +572,8 @@ def evaluate(b: Board, player: int):
             score -= LINE_WEIGHTS[y.bit_count()]
     
     # section about the strenght of the top pieces
-    SMALL_STRENGHT = 3
-    MEDIUM_STRENGHT = 4
+    SMALL_STRENGHT = 5
+    MEDIUM_STRENGHT = 7
     LARGE_STRENGHT = 9
     
     LARGE_LEFT = 0
@@ -616,7 +618,7 @@ class StudentAgent(Agent):
             self.transposition_table.clear()
             print("overflowed the transposition table")
         # stop 200ms before the deadline, we may want to think of a better way to stop
-        self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.15
+        self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.10
 
         self.ply = 2 * self.calls + player - 1 # player 1 always moves first
         self.calls += 1
@@ -660,12 +662,12 @@ class StudentAgent(Agent):
         
         
         if abs(value) >= WIN - 1000:
-            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(1.0 * self.deadlinePassed) / self.calls}\n num keys in transposition table: {len(self.transposition_table)}'
+            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(self.deadlinePassed / self.calls):.0%}\n num keys in transposition table: {len(self.transposition_table)}'
             n = WIN - abs(value)
-            print(f'Proven {"win" if value > 0 else "loss"} at ply {self.ply + n}. {stats}\n')
+            print(f'{"Proven" if n >1 else "immediate" if n==0 else "next move" } {"win" if value > 0 else "loss"} at ply {self.ply + n}. {stats}\n')
             
         elif self.calls == 50:
-            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(1.0 * self.deadlinePassed) / self.calls}\n num keys in transposition table: {len(self.transposition_table)}'
+            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(self.deadlinePassed / self.calls):.0%}\n num keys in transposition table: {len(self.transposition_table)}'
             print(f'Last Call. {stats} \n')
         
 

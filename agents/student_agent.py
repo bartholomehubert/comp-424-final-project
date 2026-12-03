@@ -553,7 +553,7 @@ def evaluate(b: Board, player: int):
     A line is open for a player if no opponent piece is on top in any of its cells. More pieces
     in an open line are worth much more (weights grow quickly).
     """
-    LINE_WEIGHTS = [0, 1, 5, 15, 0]
+    LINE_WEIGHTS = [0, 1, 5, 10, 0]
 
     tm = b.top_mask
     p = player - 1

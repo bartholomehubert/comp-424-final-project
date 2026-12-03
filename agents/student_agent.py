@@ -3,22 +3,21 @@ from agents.agent import Agent
 from store import register_agent
 from helpers import Move
 import constants
-from constants import SMALL, LARGE, MEDIUM, BOARD_SIZE, OBSTACLE , MAX_PLIES
+from constants import SMALL, LARGE, MEDIUM, OBSTACLE , MAX_PLIES
 import random
 import numpy as np
 import time
-
 
 
 OPEN, ME, OPPONENT = 0, 2, 1 # DO NOT TOUCH
 
 # PARAMETERS FOR MOVE ORDERING 
 
-MOVE_SIZE_ORDERING_PLACEMENT = (LARGE,MEDIUM,SMALL) # moves from the reserve use these sizes in this order
-MOVE_SIZE_ORDERING_BOARD_MOVE = (SMALL,MEDIUM,LARGE) # moves from a src -> dst privilegiate the sizes in this order
+MOVE_SIZE_ORDERING_PLACEMENT = (LARGE, MEDIUM, SMALL) # moves from the reserve use these sizes in this order
+MOVE_SIZE_ORDERING_BOARD_MOVE = (SMALL, MEDIUM, LARGE) # moves from a src -> dst privilegiate the sizes in this order
 
-MOVE_ONTO_ORDERING_PLACEMENT = (OPPONENT , OPEN , ME )  # privilegiate moves from reserves to go onto 
-MOVE_ONTO_ORDERING_BOARD_MOVE = (OPPONENT , OPEN , ME )  # privilegiate moves src->dst to go onto the cells occupied
+MOVE_ONTO_ORDERING_PLACEMENT = (OPPONENT, OPEN, ME)  # privilegiate moves from reserves to go onto 
+MOVE_ONTO_ORDERING_BOARD_MOVE = (OPPONENT, OPEN, ME)  # privilegiate moves src->dst to go onto the cells occupied
 PRIVILEGIATE_PLACEMENTS = True # privilegiate moves that move from the reserves onto the board
 
 # its not a parameter but we also privilegiate the moves that are part of the most lines that can win, i.e cells in the same row or column or diagonal as block are part of 1 or 2 winning lines, while the others are part of 2 or 3 winning lines.
@@ -107,7 +106,7 @@ class Board:
     def step(self, board: np.ndarray, reserves: np.ndarray, player: int) -> None: # called everytime we step()
         
         self._player = player - 1 # convert 1->0 , 2->1 
-        self._board = [convert_entry(entry) for entry in board.reshape(16, 3)]
+        self._board = [int_from_cell_entry(entry) for entry in board.reshape(16, 3)]
         self.reserves = reserves[1:].reshape(-1).tolist()
         
         self._compute_initial_hash()
@@ -122,8 +121,7 @@ class Board:
         self.size_removed = reserves[player].tolist().index(2)
         print(f'size removed {self.size_removed}, block position: {self.block_position}')
 
-        self.init_zobrist()
-        
+        self.init_zobrist()        
     
         self.active_lines = tuple(line for line in ALL_LINES if (line & self.block_bit) == 0)
         
@@ -344,11 +342,11 @@ class Board:
             if self.reserves[self._player * 3 + size] == 0: return False # no more pieces of that size in the reserves
             
         else:
-            top_piece = (self._board[src].bit_length() -1)
-            true_size=  top_piece // 2
+            top_piece = (self._board[src].bit_length() - 1)
+            true_size = top_piece // 2
             if true_size!= size or top_piece % 2 != self._player: return False # the case where the src is empty is covered, source: trust me bro
         
-        dst_size =  (self._board[dst].bit_length() -1)  //2
+        dst_size = (self._board[dst].bit_length() - 1) // 2
         
         # size from the move and the src size must be the same, and also must check if the player owns 
         return size > dst_size # src being empty is also englobed in this
@@ -520,7 +518,7 @@ def move_from_move_tuple(move : MoveTuple) -> Move:
 def move_tuple_from_move(move : Move) -> MoveTuple:
     return (move.size , move.dest[0] *4 + move.dest[1], PLACEMENT_SRC if move.src is None else move.src[0] *4 + move.src[1])
 
-def convert_entry(entry: np.ndarray) -> int:
+def int_from_cell_entry(entry: np.ndarray) -> int:
     representation = 0
 
     for i, player in enumerate(entry):
@@ -538,19 +536,25 @@ def convert_entry(entry: np.ndarray) -> int:
 def print_move(move: MoveTuple):
     size , dst , src = move
     print(f'Size: {size}, dst: {dst}, src: {src}')
+
 def encode_move(move: MoveTuple)-> int:
     size , dst , src = move
     return size | dst << DST_SHIFT | src << SRC_SHIFT
+
 def decode_move(move: int) -> MoveTuple:
     return (move & SIZE_MASK , (move >> DST_SHIFT) & DST_MASK , move >> SRC_SHIFT)
+
 class Timeout(Exception):
     pass
 
 
 LINE_WEIGHTS = (0, 1, 5, 6, 0)
 
+SMALL_STRENGHT = 5
+MEDIUM_STRENGHT = 7
+LARGE_STRENGHT = 9
 
-def evaluate(b: Board, player: int):
+def evaluate(b: Board, player: int, measure_strength: bool = True):
     """Score the position for `player`: open lines of `player` count plus, the opponent's count minus.
 
     A line is open for a player if no opponent piece is on top in any of its cells. More pieces
@@ -558,8 +562,8 @@ def evaluate(b: Board, player: int):
     """
     tm = b.top_mask
     p = player - 1
-    mine = tm[p] | tm[p + 2] | tm[p + 4]
-    theirs = tm[1 - p] | tm[3 - p] | tm[5 - p]
+    mine = tm[p] | tm[p + 2] | tm[p + 4] # my small, medium and large pieces
+    theirs = tm[1 - p] | tm[3 - p] | tm[5 - p] # their small, medium and large pieces
     score = 0
     for line in b.active_lines:
 
@@ -573,20 +577,21 @@ def evaluate(b: Board, player: int):
             score -= LINE_WEIGHTS[y.bit_count()]
     
     # section about the strenght of the top pieces
-    SMALL_STRENGHT = 5
-    MEDIUM_STRENGHT = 7
-    LARGE_STRENGHT = 9
-    
-    my_strenght = tm[p].bit_count() * SMALL_STRENGHT +  tm[p + 2].bit_count() * MEDIUM_STRENGHT + tm[p + 4].bit_count() * LARGE_STRENGHT
-    their_strenght = tm[1-p].bit_count() * SMALL_STRENGHT +  tm[3-p].bit_count() * MEDIUM_STRENGHT + tm[5-p].bit_count() * LARGE_STRENGHT
 
-    return score + my_strenght - their_strenght
+    strength_difference = 0
+   
+    if measure_strength: 
+        my_strenght = tm[p].bit_count() * SMALL_STRENGHT +  tm[p + 2].bit_count() * MEDIUM_STRENGHT + tm[p + 4].bit_count() * LARGE_STRENGHT
+        their_strenght = tm[1-p].bit_count() * SMALL_STRENGHT +  tm[3-p].bit_count() * MEDIUM_STRENGHT + tm[5-p].bit_count() * LARGE_STRENGHT
+        strength_difference = my_strenght - their_strenght
+
+    return score + strength_difference
 
 
 WIN = 1_000_000
 
 # bound types
-EXACT, LOWER , UPPER = 0,1,2
+EXACT, LOWER, UPPER = 0, 1, 2
 
 TranspositionEntry = tuple[int, int , int , int]
 
@@ -603,7 +608,7 @@ class StudentAgent(Agent):
         # transposition has values ()
         self.game_positions = set() # hashes of the positions reached in the real game, 
         self.path = set() # hashes of the positions on the line currently being searched
-        self.deadlinePassed = 0 # number of times the timeout exception was called
+        self.deadline_passed = 0 # number of times the timeout exception was called
         print("================new game===============")
     
     
@@ -612,7 +617,7 @@ class StudentAgent(Agent):
         if len(self.transposition_table) >= 1_800_000: # should not happen in practice
             self.transposition_table.clear()
             print("overflowed the transposition table")
-        # stop 200ms before the deadline, we may want to think of a better way to stop
+        # stop 100ms before the deadline, we may want to think of a better way to stop
         self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.10
 
         self.ply = 2 * self.calls + player - 1 # player 1 always moves first
@@ -633,6 +638,7 @@ class StudentAgent(Agent):
                 moves.insert(0, tt_move)
             except ValueError:
                 pass
+
         value = 0
         best = moves[0]
         for depth in range(1, MAX_PLIES - self.ply+1):
@@ -642,7 +648,7 @@ class StudentAgent(Agent):
             except Timeout:
                 if self.partial_best is not None:
                     best = self.partial_best
-                self.deadlinePassed+=1
+                self.deadline_passed+=1
                 break
             moves.remove(best)
             moves.insert(0, best)
@@ -657,12 +663,12 @@ class StudentAgent(Agent):
         
         
         if abs(value) >= WIN - 1000:
-            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(self.deadlinePassed / self.calls):.0%}\n num keys in transposition table: {len(self.transposition_table)}'
+            stats = f'Deadline passed: {self.deadline_passed}. ply number: {self.ply}. deadline to calls ratio : {(self.deadline_passed / self.calls):.0%}\n num keys in transposition table: {len(self.transposition_table)}'
             n = WIN - abs(value)
             print(f'{"Proven" if n >1 else "immediate" if n==0 else "next move" } {"win" if value > 0 else "loss"} at ply {self.ply + n}. {stats}\n')
             
         elif self.calls == 50:
-            stats = f'Deadline passed: {self.deadlinePassed}. ply number: {self.ply}. deadline to calls ratio : {(self.deadlinePassed / self.calls):.0%}\n num keys in transposition table: {len(self.transposition_table)}'
+            stats = f'Deadline passed: {self.deadline_passed}. ply number: {self.ply}. deadline to calls ratio : {(self.deadline_passed / self.calls):.0%}\n num keys in transposition table: {len(self.transposition_table)}'
             print(f'Last Call. {stats} \n')
         
 
@@ -716,11 +722,6 @@ class StudentAgent(Agent):
     def negamax(self, player: int, depth: int, alpha: int, beta: int, ply: int, dist: int):
         """Value of the position for `player`, who is to move."""
 
-        #if not self.board: raise RuntimeError("board not yet created")
-        
-        
-        
-
         if time.perf_counter() > self.deadline:
             raise Timeout
 
@@ -761,7 +762,7 @@ class StudentAgent(Agent):
             suggested = decode_move(contains[1])
         
         if depth == 0:
-            return evaluate(self.board, player)
+            return evaluate(self.board, player, measure_strength=True)
 
         self.path.add(key)
         try:

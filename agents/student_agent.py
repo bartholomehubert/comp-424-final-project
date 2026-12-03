@@ -547,14 +547,15 @@ class Timeout(Exception):
     pass
 
 
+LINE_WEIGHTS = (0, 1, 5, 6, 0)
+
+
 def evaluate(b: Board, player: int):
     """Score the position for `player`: open lines of `player` count plus, the opponent's count minus.
 
     A line is open for a player if no opponent piece is on top in any of its cells. More pieces
     in an open line are worth much more (weights grow quickly).
     """
-    LINE_WEIGHTS = [0, 1, 5, 10, 0]
-
     tm = b.top_mask
     p = player - 1
     mine = tm[p] | tm[p + 2] | tm[p + 4]
@@ -576,15 +577,9 @@ def evaluate(b: Board, player: int):
     MEDIUM_STRENGHT = 7
     LARGE_STRENGHT = 9
     
-    LARGE_LEFT = 0
-    
     my_strenght = tm[p].bit_count() * SMALL_STRENGHT +  tm[p + 2].bit_count() * MEDIUM_STRENGHT + tm[p + 4].bit_count() * LARGE_STRENGHT
-    if  b.reserves[p * 3 + 2]>0: 
-        my_strenght += LARGE_LEFT
     their_strenght = tm[1-p].bit_count() * SMALL_STRENGHT +  tm[3-p].bit_count() * MEDIUM_STRENGHT + tm[5-p].bit_count() * LARGE_STRENGHT
-    if  b.reserves[(1 - p) * 3 + 2] >0: 
-            their_strenght += LARGE_LEFT
-    
+
     return score + my_strenght - their_strenght
 
 

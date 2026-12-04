@@ -66,6 +66,9 @@ CELL_TYPE = [
     CORNER, EDGE,   EDGE,   CORNER
 ]
 
+USE_TT = True
+USE_SYMMETRY = True
+
 '''
 Note:
 This class uses a flat list for the board, so for all functions taking a cell index parameter, convert from 2D to 1D using 
@@ -132,7 +135,7 @@ class Board:
         self.has_symmetry = False
         self.main_diagonal = False
         
-        if CELL_TYPE[self.block_position] != EDGE:
+        if USE_SYMMETRY and CELL_TYPE[self.block_position] != EDGE:
             self.main_diagonal = False
             if self.block_position in MAIN_DIAGONAL:
                 self.has_symmetry = True
@@ -551,18 +554,15 @@ class Timeout(Exception):
 
 STATS_FORMAT = "Deadline passed: %d. ply number: %d. deadline to calls ratio : %.0f%% \n num keys in transposition table: %d, highest depth: %d"
 
-LINE_WEIGHTS = (0, 1, 2, 4, 0) # score of an open line by its number of top pieces (0 to 4)
+LINE_WEIGHTS = (0, 1, 10, 100, 0) # score of an open line by its number of top pieces (0 to 4)
+
 
 # strength of a top piece by its size
 SMALL_STRENGHT = 5
 MEDIUM_STRENGHT = 7
 LARGE_STRENGHT = 9
 
-SMALL_STRENGHT = 5
-MEDIUM_STRENGHT = 7
-LARGE_STRENGHT = 9
-
-def evaluate(b: Board, player: int, measure_strength: bool = True):
+def evaluate(b: Board, player: int):
     """Score the position for `player`: open lines of `player` count plus, the opponent's count minus.
 
     A line is open for a player if no opponent piece is on top in any of its cells. More pieces
@@ -584,16 +584,11 @@ def evaluate(b: Board, player: int, measure_strength: bool = True):
         elif y:
             score -= LINE_WEIGHTS[y.bit_count()]
     
-    # section about the strenght of the top pieces
+    # section about the strenght of the top pieces 
+    my_strenght = tm[p].bit_count() * SMALL_STRENGHT +  tm[p + 2].bit_count() * MEDIUM_STRENGHT + tm[p + 4].bit_count() * LARGE_STRENGHT
+    their_strenght = tm[1-p].bit_count() * SMALL_STRENGHT +  tm[3-p].bit_count() * MEDIUM_STRENGHT + tm[5-p].bit_count() * LARGE_STRENGHT
 
-    strength_difference = 0
-   
-    if measure_strength: 
-        my_strenght = tm[p].bit_count() * SMALL_STRENGHT +  tm[p + 2].bit_count() * MEDIUM_STRENGHT + tm[p + 4].bit_count() * LARGE_STRENGHT
-        their_strenght = tm[1-p].bit_count() * SMALL_STRENGHT +  tm[3-p].bit_count() * MEDIUM_STRENGHT + tm[5-p].bit_count() * LARGE_STRENGHT
-        strength_difference = my_strenght - their_strenght
-
-    return score + strength_difference
+    return score + (my_strenght - their_strenght)
 
 
 WIN = 1_000_000
@@ -778,27 +773,27 @@ class StudentAgent(Agent):
             suggested = decode_move(contains[1])
         
         if depth == 0:
-            return evaluate(self.board, player, measure_strength=True)
+            return evaluate(self.board, player)
 
         self.path.add(key)
         try:
             alpha_orig = alpha # for comparing against the boundType
             best = - 2 * WIN
-            bestMove: MoveTuple | None = None
+            best_move: MoveTuple | None = None
 
             if suggested is not None and self.board.check_move_validity(suggested):
                 value = self.value_after(player, suggested, depth, alpha, beta, ply, dist)
                 best = value
-                bestMove = suggested
+                best_move = suggested
                 if value > alpha:
                     alpha = value
 
-            if alpha < beta or bestMove is None:
+            if alpha < beta or best_move is None:
                 moves = self.board.get_valid_moves()
                 if not moves:
                     return -(WIN - dist)
-                if bestMove is None:
-                    bestMove = moves[0]
+                if best_move is None:
+                    best_move = moves[0]
                 for mv in moves:
                     if mv == suggested:
                         continue
@@ -807,25 +802,28 @@ class StudentAgent(Agent):
                         best = value
                         if value > alpha:
                             alpha = value
-                            bestMove = mv
+                            best_move = mv
                             if alpha >= beta:
                                 break
             
-            size , dst , src = bestMove
+            size, dst, src = best_move
             
             if best <= alpha_orig:
-                boundType = UPPER # the real value is at most best
+                bound_type = UPPER # the real value is at most best
             elif best >= beta:
-                boundType = LOWER # the real value is at least best
+                bound_type = LOWER # the real value is at least best
             else:
-                boundType = EXACT
+                bound_type = EXACT
             stored = best
             if stored >= WIN - 1000:
                 stored += dist
             elif stored <= -(WIN - 1000):
                 stored -= dist
-            self.transposition_table[key] = (stored , size | dst << DST_SHIFT | src << SRC_SHIFT, depth , boundType)
-            # (evaluation: int, best move: Move, depth: int, bound: BoundType)
+
+            if USE_TT:
+                # (evaluation: int, best move: Move, depth: int, bound: BoundType)
+                self.transposition_table[key] = (stored , size | dst << DST_SHIFT | src << SRC_SHIFT, depth , bound_type)
+
             return best
         finally:
             self.path.discard(key)

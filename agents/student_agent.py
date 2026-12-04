@@ -8,17 +8,15 @@ import random
 import numpy as np
 import time
 
-
-
 OPEN, ME, OPPONENT = 0, 2, 1 # DO NOT TOUCH
 
 # PARAMETERS FOR MOVE ORDERING 
 
-MOVE_SIZE_ORDERING_PLACEMENT = (LARGE,MEDIUM,SMALL) # moves from the reserve use these sizes in this order
-MOVE_SIZE_ORDERING_BOARD_MOVE = (SMALL,MEDIUM,LARGE) # moves from a src -> dst privilegiate the sizes in this order
+MOVE_SIZE_ORDERING_PLACEMENT = (LARGE, MEDIUM, SMALL) # moves from the reserve use these sizes in this order
+MOVE_SIZE_ORDERING_BOARD_MOVE = (SMALL, MEDIUM, LARGE) # moves from a src -> dst privilegiate the sizes in this order
 
-MOVE_ONTO_ORDERING_PLACEMENT = (OPPONENT , OPEN , ME )  # privilegiate moves from reserves to go onto 
-MOVE_ONTO_ORDERING_BOARD_MOVE = (OPPONENT , OPEN , ME )  # privilegiate moves src->dst to go onto the cells occupied
+MOVE_ONTO_ORDERING_PLACEMENT = (OPPONENT, OPEN, ME )  # privilegiate moves from reserves to go onto 
+MOVE_ONTO_ORDERING_BOARD_MOVE = (OPPONENT, OPEN, ME )  # privilegiate moves src->dst to go onto the cells occupied
 PRIVILEGIATE_PLACEMENTS = True # privilegiate moves that move from the reserves onto the board
 
 # its not a parameter but we also privilegiate the moves that are part of the most lines that can win, i.e cells in the same row or column or diagonal as block are part of 1 or 2 winning lines, while the others are part of 2 or 3 winning lines.
@@ -67,6 +65,8 @@ CELL_TYPE = [
     CORNER, EDGE,   EDGE,   CORNER
 ]
 
+MOVE_TABLE = tuple(tuple(tuple((size , dst , src) for dst in range(16))for src in range(17) ) for size in range(3))
+
 '''
 Note:
 This class uses a flat list for the board, so for all functions taking a cell index parameter, convert from 2D to 1D using 
@@ -107,7 +107,7 @@ class Board:
     def step(self, board: np.ndarray, reserves: np.ndarray, player: int) -> None: # called everytime we step()
         
         self._player = player - 1 # convert 1->0 , 2->1 
-        self._board = [convert_entry(entry) for entry in board.reshape(16, 3)]
+        self._board = [int_from_cell_entry(entry) for entry in board.reshape(16, 3)]
         self.reserves = reserves[1:].reshape(-1).tolist()
         
         self._compute_initial_hash()
@@ -380,10 +380,11 @@ class Board:
         placements = ([], [], [])
         base = me * 3
         for size in MOVE_SIZE_ORDERING_PLACEMENT:
+            moves_row = MOVE_TABLE[size][PLACEMENT_SRC]
             if self.reserves[base + size]:
                 for dst in targets[size]:
                     top_bit = board[dst].bit_length() - 1 # -1 = empty,
-                    placements[OPEN if top_bit < 0 else (ME if top_bit & 1 == me else OPPONENT)].append((size, dst, PLACEMENT_SRC))
+                    placements[OPEN if top_bit < 0 else (ME if top_bit & 1 == me else OPPONENT)].append(moves_row[dst])
 
         # moves that are not placements
         sources = ([], [], [])
@@ -395,9 +396,10 @@ class Board:
         board_moves = ([], [], [])
         for size in MOVE_SIZE_ORDERING_BOARD_MOVE:
             for src in sources[size]:
+                moves_row = MOVE_TABLE[size][src]
                 for dst in targets[size]:
                     top_bit = board[dst].bit_length() - 1
-                    board_moves[OPEN if top_bit < 0 else (ME if top_bit & 1 == me else OPPONENT)].append((size, dst, src))
+                    board_moves[OPEN if top_bit < 0 else (ME if top_bit & 1 == me else OPPONENT)].append(moves_row[dst])
 
         p0, p1, p2 = MOVE_ONTO_ORDERING_PLACEMENT
         b0, b1, b2 = MOVE_ONTO_ORDERING_BOARD_MOVE
@@ -446,7 +448,7 @@ class Board:
             if missing and not missing & (missing - 1): # if its missing only 1 cell
                 dst = missing.bit_length() - 1
                 if reserve > top[dst]:
-                    return [(reserve, dst, PLACEMENT_SRC)], True # this wins the current player, not the opponent
+                    return [MOVE_TABLE[reserve][PLACEMENT_SRC][dst]], True # this wins the current player, not the opponent
                 
                 for size in range(top[dst] + 1, 3): 
                     for src, src_bit, revealed in sources[size]:
@@ -456,7 +458,7 @@ class Board:
                             after = (opp_cells | src_bit) & ~missing
                             if any(after & l == l for l in lines_per_cell[src]): #  check rule 26, if removing the top piece will make the enemy win
                                 continue
-                        return [(size, dst, src)], True # winning by moving from one place to another
+                        return [MOVE_TABLE[size][src][dst]], True # winning by moving from one place to another
                 continue 
             # end of checking the moves that can make the player win
             
@@ -498,8 +500,9 @@ class Board:
                 floor = max(top[cell], opp_reserve) if on_missing else top[cell] # floor is the size that we need to cover. 
                 for size in range(2, floor, -1):
                     if reserves[base + size]: # if in the reserves we have enough of the size we need, add a move 
-                        (large if size == 2 else placements).append((size, cell, PLACEMENT_SRC))
+                        (large if size == 2 else placements).append(MOVE_TABLE[size][PLACEMENT_SRC][cell])
                 for size in range(2, floor, -1):
+                    moves_table = MOVE_TABLE[size]
                     for src, src_bit, revealed in sources[size]:
                         if src_bit & blocker_cells:
                             continue
@@ -507,7 +510,7 @@ class Board:
                             after = (opp_cells | src_bit) & ~bit
                             if any(after & l == l for l in lines_per_cell[src]):
                                 continue
-                        (large if size == 2 else board_moves).append((size, cell, src))
+                        (large if size == 2 else board_moves).append(moves_table[src][cell])
 
         return large + placements + board_moves, False
    
@@ -520,7 +523,7 @@ def move_from_move_tuple(move : MoveTuple) -> Move:
 def move_tuple_from_move(move : Move) -> MoveTuple:
     return (move.size , move.dest[0] *4 + move.dest[1], PLACEMENT_SRC if move.src is None else move.src[0] *4 + move.src[1])
 
-def convert_entry(entry: np.ndarray) -> int:
+def int_from_cell_entry(entry: np.ndarray) -> int:
     representation = 0
 
     for i, player in enumerate(entry):
@@ -548,9 +551,11 @@ class Timeout(Exception):
 
 
 
-STATS_FORMAT = "Deadline passed: %d. ply number: %d. deadline to calls ratio : %.0f%% \n num keys in transposition table: %d, highest depth: %d"
+STATS_FORMAT = "ply: %d, Deadline passed: %d. deadline ratio : %.0f%% \n num keys in tt_table: %d, highest depth: %d at ply: %d, average # of moves: %d"
 
-LINE_WEIGHTS = (0, 1, 2, 4, 0) # score of an open line by its number of top pieces (0 to 4)
+LINE_WEIGHTS = (0, 1, 2, 1000 , 0) # score of an open line by its number of top pieces (0 to 4)
+OPPONENT_LINE_WEIGHTS = (0, 1, 2, 6, 0)
+SMALL_DEFENDING_3_LINE = 400
 
 # strength of a top piece by its size
 SMALL_STRENGHT = 5
@@ -577,8 +582,10 @@ def evaluate(b: Board, player: int):
         if x:
             if not y:
                 score += LINE_WEIGHTS[x.bit_count()]
+            elif x.bit_count() == 3 and y & tm[1 - p]: # 4th cell is an opponent small: gobble it to win
+                score += SMALL_DEFENDING_3_LINE
         elif y:
-            score -= LINE_WEIGHTS[y.bit_count()]
+            score -= OPPONENT_LINE_WEIGHTS[y.bit_count()]
     
     # section about the strenght of the top pieces
     my_strenght = tm[p].bit_count() * SMALL_STRENGHT +  tm[p + 2].bit_count() * MEDIUM_STRENGHT + tm[p + 4].bit_count() * LARGE_STRENGHT
@@ -609,6 +616,8 @@ class StudentAgent(Agent):
         self.path = set() # hashes of the positions on the line currently being searched
         self.deadline_passed = 0 # number of times the timeout exception was called
         self.highest_depth_reached = 0
+        self.highest_depth_ply = 0
+        self.total_moves = 0
         print("================new game===============")
     
     
@@ -630,6 +639,7 @@ class StudentAgent(Agent):
         self.game_positions.add(self.board.current_hash)
 
         moves = self.board.get_valid_moves()
+        self.total_moves += len(moves)
 
         tt_move = self.tt_move()
         if tt_move is not None:
@@ -640,24 +650,29 @@ class StudentAgent(Agent):
                 pass
         value = 0
         best = moves[0]
-        
+        found_with_first = False
         for depth in range(1, MAX_PLIES - self.ply+1):
             self.partial_best = None
             try:
-                value, best = self.search_root(player, depth, moves)
+                value, best, scores = self.search_root(player, depth, moves)
+                if best == moves[0]:
+                    if not found_with_first:
+                        #print(f'the first move of the list was the best at depth {depth}')
+                        found_with_first = True
+                else:
+                    print(f'at higher depth found a better move than first. Depth = {depth} , move index : {moves.index(best)}')
             except Timeout:
                 if self.partial_best is not None:
                     best = self.partial_best
                 self.deadline_passed+=1
                 break
-            
-            moves.remove(best)
-            moves.insert(0, best)
+            moves.sort(key= lambda m : -scores[m] )
 
             if abs(value) >= WIN - 1000:
                 break
         if depth > self.highest_depth_reached:
             self.highest_depth_reached = depth 
+            self.highest_depth_ply = self.ply
         # We need to add to game_positions the move we will play 
         self.board.execute_move(best)
         self.game_positions.add(self.board.current_hash)
@@ -665,17 +680,19 @@ class StudentAgent(Agent):
         
         
         if abs(value) >= WIN - 1000:
-            stats = STATS_FORMAT % (self.deadline_passed, self.ply, 100 * self.deadline_passed / self.calls,
-                                    len(self.transposition_table), self.highest_depth_reached)
+            stats = STATS_FORMAT % (self.ply, self.deadline_passed, 100 * self.deadline_passed / self.calls,
+                    len(self.transposition_table), self.highest_depth_reached, self.highest_depth_ply,
+                    self.total_moves / self.calls)
             n = WIN - abs(value)
-            print(f'{"Proven" if n >1 else "immediate" if n==0 else "next move" } {"win" if value > 0 else "loss"} at ply {self.ply + n}. {stats}\n')
+            print(f'{"Proven" if n >1 else "immediate" if n==0 else "next move" } {"win" if value > 0 else "loss"} at ply {self.ply + n} ({n}). {stats}\n')
             
         elif self.calls == 50:
-            stats = STATS_FORMAT % (self.deadline_passed, self.ply, 100 * self.deadline_passed / self.calls,
-                                    len(self.transposition_table), self.highest_depth_reached)
+            stats = STATS_FORMAT % (self.ply, self.deadline_passed, 100 * self.deadline_passed / self.calls,
+                    len(self.transposition_table), self.highest_depth_reached, self.highest_depth_ply,
+                    self.total_moves / self.calls)
             print(f'Last Call. {stats} \n')
         
-
+        print("-----------end of step------------------")
         return move_from_move_tuple(best)
 
     def tt_move(self) -> MoveTuple | None:
@@ -696,15 +713,16 @@ class StudentAgent(Agent):
 
     def search_root(self, player: int, depth: int, moves: list[MoveTuple]):
         best_value, best_move = -2 * WIN, moves[0]
-        alpha = -2 * WIN
-
+        alpha = -2 * WIN  
+        scores : dict[MoveTuple , int]= {}
         for mv in moves:
             value = self.value_after(player, mv, depth, alpha, 2 * WIN, self.ply, 0)
+            scores[mv] = value
             if value > best_value:
                 best_value, best_move = value, mv
                 self.partial_best = mv
             alpha = max(alpha, value)
-        return best_value, best_move
+        return best_value, best_move , scores
 
     def value_after(self, player: int, mv: MoveTuple, depth: int, alpha: int, beta: int, ply: int, dist: int):
         """Value for `player` of playing `mv` now, searched `depth` plies deep (including mv)."""
@@ -769,7 +787,6 @@ class StudentAgent(Agent):
                 if bound == UPPER and value <= alpha:
                     return value  
             suggested = decode_move(contains[1])
-        
         if depth == 0:
             return evaluate(self.board, player)
 
@@ -777,47 +794,48 @@ class StudentAgent(Agent):
         try:
             alpha_orig = alpha # for comparing against the boundType
             best = - 2 * WIN
-            bestMove: MoveTuple | None = None
+            best_move: MoveTuple | None = None
 
             if suggested is not None and self.board.check_move_validity(suggested):
                 value = self.value_after(player, suggested, depth, alpha, beta, ply, dist)
                 best = value
-                bestMove = suggested
+                best_move = suggested
                 if value > alpha:
                     alpha = value
 
-            if alpha < beta or bestMove is None:
+            if alpha < beta or best_move is None:
                 moves = self.board.get_valid_moves()
                 if not moves:
                     return -(WIN - dist)
-                if bestMove is None:
-                    bestMove = moves[0]
+                if best_move is None:
+                    best_move = moves[0]
                 for mv in moves:
                     if mv == suggested:
                         continue
                     value = self.value_after(player, mv, depth, alpha, beta, ply, dist)
+                    
                     if value > best:
                         best = value
                         if value > alpha:
                             alpha = value
-                            bestMove = mv
+                            best_move = mv
                             if alpha >= beta:
                                 break
             
-            size , dst , src = bestMove
+            size , dst , src = best_move
             
             if best <= alpha_orig:
-                boundType = UPPER # the real value is at most best
+                bound_type = UPPER # the real value is at most best
             elif best >= beta:
-                boundType = LOWER # the real value is at least best
+                bound_type = LOWER # the real value is at least best
             else:
-                boundType = EXACT
+                bound_type = EXACT
             stored = best
             if stored >= WIN - 1000:
                 stored += dist
             elif stored <= -(WIN - 1000):
                 stored -= dist
-            self.transposition_table[key] = (stored , size | dst << DST_SHIFT | src << SRC_SHIFT, depth , boundType)
+            self.transposition_table[key] = (stored , size | dst << DST_SHIFT | src << SRC_SHIFT, depth , bound_type)
             # (evaluation: int, best move: Move, depth: int, bound: BoundType)
             return best
         finally:

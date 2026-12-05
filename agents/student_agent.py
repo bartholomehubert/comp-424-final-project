@@ -65,7 +65,11 @@ CELL_TYPE = [
     CORNER, EDGE,   EDGE,   CORNER
 ]
 
+# these move tables are indexed TABLE[size][src][dst], so its a bit faster in the generate_valid_moves method,
+# compared to the MoveTuple which is (size , dst, src)
+MOVE_TO_INT_TABLE = tuple(tuple(tuple(size | dst << DST_SHIFT | src << SRC_SHIFT for dst in range(16))for src in range(17) ) for size in range(3))
 MOVE_TABLE = tuple(tuple(tuple((size , dst , src) for dst in range(16))for src in range(17) ) for size in range(3))
+MOVE_TUPLE_TO_MOVE_TABLE = tuple(tuple(tuple(Move(None if src == PLACEMENT_SRC else (int(src /4) , src % 4), (dst //4 , dst % 4),size) for dst in range(16))for src in range(17) ) for size in range(3))
 USE_TT = True
 USE_SYMMETRY = True
 
@@ -481,7 +485,9 @@ class Board:
         return large + placements + board_moves, False
    
 def move_from_move_tuple(move : MoveTuple) -> Move:
+    
     size , dst, src = move
+    return MOVE_TUPLE_TO_MOVE_TABLE[size][src][dst]
     dstRow, dstColumn = int(dst /4) , dst % 4
     src = None if src == PLACEMENT_SRC else (int(src /4) , src % 4)
     return Move(src , (dstRow , dstColumn) , size)
@@ -510,10 +516,11 @@ def print_move(move: MoveTuple):
 
 def encode_move(move: MoveTuple)-> int:
     size , dst , src = move
-    return size | dst << DST_SHIFT | src << SRC_SHIFT
+    return MOVE_TO_INT_TABLE[size][src][dst]
 
 def decode_move(move: int) -> MoveTuple:
-    return (move & SIZE_MASK , (move >> DST_SHIFT) & DST_MASK , move >> SRC_SHIFT)
+    return MOVE_TABLE[move & SIZE_MASK][move >> SRC_SHIFT][(move >> DST_SHIFT) & DST_MASK]
+   
 
 class Timeout(Exception):
     pass
@@ -522,13 +529,13 @@ class Timeout(Exception):
 
 STATS_FORMAT = "ply: %d, Deadline passed: %d. deadline ratio : %.0f%% \n num keys in tt_table: %d, highest depth: %d at ply: %d, average # of moves: %d"
 
-LINE_WEIGHTS = (0, 1, 2, 1000 , 0) # score of an open line by its number of top pieces (0 to 4)
+LINE_WEIGHTS = (0, 1, 4, 1000 , 0) # score of an open line by its number of top pieces (0 to 4)
 OPPONENT_LINE_WEIGHTS = (0, 1, 2, 6, 0)
-SMALL_DEFENDING_3_LINE = 400
+SMALL_DEFENDING_3_LINE = 125
 
 # strength of a top piece by its size
-SMALL_STRENGHT = 5
-MEDIUM_STRENGHT = 7
+SMALL_STRENGHT = 6
+MEDIUM_STRENGHT = 8
 LARGE_STRENGHT = 9
 
 def evaluate(b: Board, player: int):
@@ -590,12 +597,12 @@ class StudentAgent(Agent):
     
     
     def step(self, board : np.ndarray, reserves: np.ndarray, player: int, opponent: int):
-        
+        # stop 100ms before the deadline, we may want to think of a better way to stop
+        self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.10
+
         if len(self.transposition_table) >= 1_800_000: # should not happen in practice
             self.transposition_table.clear()
             print("overflowed the transposition table")
-        # stop 100ms before the deadline, we may want to think of a better way to stop
-        self.deadline = time.perf_counter() + constants.STEP_TIME_LIMIT - 0.10
 
         self.ply = 2 * self.calls + player - 1 # player 1 always moves first
         self.calls += 1
@@ -720,7 +727,6 @@ class StudentAgent(Agent):
         key = self.board.current_hash
         if key in self.path or key in self.game_positions:
             return 0
-
         # transposition table
         contains = self.transposition_table.get(key)
         if contains is None and self.board.has_symmetry:
@@ -730,6 +736,9 @@ class StudentAgent(Agent):
                 size, dst, src = decode_move(move)
                 mirror = self.board.DIAGONAL_MAP
                 contains = (value, encode_move((size, mirror[dst], mirror[src])), entry_depth, bound)
+                if depth >1: print("found through symmetry at depth: " + str(depth))
+       
+            
                 
         suggested = None       
         if contains is not None:
@@ -786,8 +795,6 @@ class StudentAgent(Agent):
                             if alpha >= beta:
                                 break
             
-            size, dst, src = best_move
-            
             if best <= alpha_orig:
                 bound_type = UPPER # the real value is at most best
             elif best >= beta:
@@ -801,8 +808,9 @@ class StudentAgent(Agent):
                 stored -= dist
 
             if USE_TT:
+                size, dst, src = best_move
                 # (evaluation: int, best move: Move, depth: int, bound: BoundType)
-                self.transposition_table[key] = (stored , size | dst << DST_SHIFT | src << SRC_SHIFT, depth , bound_type)
+                self.transposition_table[key] = (stored , MOVE_TO_INT_TABLE[size][src][dst], depth , bound_type)
 
             return best
         finally:

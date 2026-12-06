@@ -84,6 +84,7 @@ class Board:
         self._compute_initial_hash()
         self._compute_initial_top_sizes()
         self._compute_initial_top_mask()
+        self._compute_initial_piece_mask()
         
     
     def __init__(self, board: np.ndarray , reserves : np.ndarray, player: int) -> None: # the work here is done once
@@ -137,6 +138,21 @@ class Board:
             self.top_mask[cell.bit_length() - 1] |= 1 << cell_index
     
     
+    '''
+        self.pieces_mask[0] = cells for which player0 has a small piece
+        self.pieces_mask[1] = cells for which player1 has a small piece
+        self.pieces_mask[2] = cells for which player0 has a medium piece
+        and so on...
+    '''
+    def _compute_initial_piece_mask(self):
+        self.pieces_mask = [0]  *6
+        for cell_index, cell in enumerate(self._board):
+            if cell_index == self.block_position: continue
+            cell_bit = 1 << cell_index
+            while cell:
+                bit = cell & -cell
+                self.pieces_mask[bit.bit_length()-1] |= cell_bit
+                cell &= cell-1
   
     def init_zobrist(self):
         r = random.Random(ZOBRIST_SEED)
@@ -197,14 +213,17 @@ class Board:
 
         if src == PLACEMENT_SRC:
             old_top = self._board[dst].bit_length() - 1
+            dst_mask = 1 << dst
+            
             if undo:
                 self._board[dst] ^= piece
                 self.reserves[mover * 3 + size] += 1
+                self.pieces_mask[mover+ size*2]^= dst_mask
             else:
                 self._board[dst] |= piece
                 self.reserves[mover * 3 + size] -= 1
+                self.pieces_mask[mover+ size*2]|= dst_mask
 
-            dst_mask = 1 << dst
 
             new_top_from_cell = self._board[dst].bit_length() - 1
             self.top_sizes[dst] = new_top_from_cell // 2 
@@ -232,6 +251,10 @@ class Board:
             new_top_from_cell = self._board[from_cell].bit_length() - 1
             self.top_sizes[from_cell] = new_top_from_cell // 2 # piece under it, or -1 if the cell is now empty
             self.top_sizes[to_cell] = size
+            
+            self.pieces_mask[mover + size*2]|= to_mask
+            self.pieces_mask[mover  + size*2]^= from_mask
+            
 
             if new_top_from_cell >= 0:
                 self.top_mask[new_top_from_cell] |= from_mask # add the new size of the from size
@@ -488,9 +511,6 @@ def move_from_move_tuple(move : MoveTuple) -> Move:
     
     size , dst, src = move
     return MOVE_TUPLE_TO_MOVE_TABLE[size][src][dst]
-    dstRow, dstColumn = int(dst /4) , dst % 4
-    src = None if src == PLACEMENT_SRC else (int(src /4) , src % 4)
-    return Move(src , (dstRow , dstColumn) , size)
 
 def move_tuple_from_move(move : Move) -> MoveTuple:
     return (move.size , move.dest[0] *4 + move.dest[1], PLACEMENT_SRC if move.src is None else move.src[0] *4 + move.src[1])
@@ -538,6 +558,9 @@ SMALL_STRENGHT = 6
 MEDIUM_STRENGHT = 8
 LARGE_STRENGHT = 9
 
+BURIED_SMALL = 2 
+BURIED_MEDIUM = 3
+
 def evaluate(b: Board, player: int):
     """Score the position for `player`: open lines of `player` count plus, the opponent's count minus.
 
@@ -549,6 +572,8 @@ def evaluate(b: Board, player: int):
     mine = tm[p] | tm[p + 2] | tm[p + 4] # my small, medium and large pieces
     theirs = tm[1 - p] | tm[3 - p] | tm[5 - p] # their small, medium and large pieces
     score = 0
+    pm = b.pieces_mask
+    
     for line in b.active_lines:
 
         x = mine & line
@@ -566,7 +591,11 @@ def evaluate(b: Board, player: int):
     my_strenght = tm[p].bit_count() * SMALL_STRENGHT +  tm[p + 2].bit_count() * MEDIUM_STRENGHT + tm[p + 4].bit_count() * LARGE_STRENGHT
     their_strenght = tm[1-p].bit_count() * SMALL_STRENGHT +  tm[3-p].bit_count() * MEDIUM_STRENGHT + tm[5-p].bit_count() * LARGE_STRENGHT
 
-    return score + (my_strenght - their_strenght)
+    # section about the pieces being buried under our opponents pieces
+    small_buried = BURIED_SMALL * ((pm[1-p] & mine).bit_count() - (pm[p] & theirs).bit_count() )
+    medium_buried = BURIED_MEDIUM * ((pm[1-p +2] & mine).bit_count() - (pm[p + 2] & theirs).bit_count()  ) 
+    
+    return score + (my_strenght - their_strenght) + small_buried + medium_buried
 
 
 WIN = 1_000_000
@@ -702,7 +731,7 @@ class StudentAgent(Agent):
 
     def value_after(self, player: int, mv: MoveTuple, depth: int, alpha: int, beta: int, ply: int, dist: int):
         """Value for `player` of playing `mv` now, searched `depth` plies deep (including mv)."""
-        if not self.board: raise RuntimeError("board not yet created") # should not happen
+        #if not self.board: raise RuntimeError("board not yet created") # should not happen
 
         w = self.board.execute_move(mv)
         try:
@@ -736,7 +765,7 @@ class StudentAgent(Agent):
                 size, dst, src = decode_move(move)
                 mirror = self.board.DIAGONAL_MAP
                 contains = (value, encode_move((size, mirror[dst], mirror[src])), entry_depth, bound)
-                if depth >1: print("found through symmetry at depth: " + str(depth))
+                #if depth >1: print("found through symmetry at depth: " + str(depth) + " at ply: " + str(ply) + " original ply = "+ str(ply - dist))
        
             
                 

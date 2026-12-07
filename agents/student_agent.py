@@ -550,7 +550,7 @@ class Timeout(Exception):
 STATS_FORMAT = "ply: %d, Deadline passed: %d. deadline ratio : %.0f%% \n num keys in tt_table: %d, highest depth: %d at ply: %d, average # of moves: %d"
 
 LINE_WEIGHTS = (0, 1, 4, 1000 , 0) # score of an open line by its number of top pieces (0 to 4)
-OPPONENT_LINE_WEIGHTS = (0, 1, 2, 6, 0)
+OPPONENT_LINE_WEIGHTS = (0, 0, 1, 2, 0)
 SMALL_DEFENDING_3_LINE = 125
 
 # strength of a top piece by its size
@@ -558,8 +558,8 @@ SMALL_STRENGHT = 6
 MEDIUM_STRENGHT = 8
 LARGE_STRENGHT = 9
 
-BURIED_SMALL = 2 
-BURIED_MEDIUM = 3
+BURIED_SMALL = 5 
+BURIED_MEDIUM = 7
 
 def evaluate(b: Board, player: int):
     """Score the position for `player`: open lines of `player` count plus, the opponent's count minus.
